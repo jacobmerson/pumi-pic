@@ -26,6 +26,7 @@ public:
 
         oh_mesh_ = *picparts_.mesh();
         elmAreas_ = Omega_h::measure_elements_real(&oh_mesh_);
+        search_maps_ = pumipic::compute_search_maps(oh_mesh_);
 
         if (tolerance.has_value()) {
             tolerance_ = tolerance.value();
@@ -41,7 +42,9 @@ public:
        }
     }
 
-    bool search(bool migrate = true) {
+    // Reuse mesh geometry and workspace without updating particle coordinates
+    // or rebuilding/migrating the particle structure.
+    bool trace(int looplimit = 0, bool debug = false) {
         if (!validate_internal_data_sizes()) {
             return false;
         }
@@ -59,18 +62,21 @@ public:
 
         bool success = pumipic::trace_particle_through_mesh(oh_mesh_, ptcls_, particle_orig, particle_dest,
                                                             particle_ids, elem_ids_, next_elem_ids_,
-                                                            true, inter_faces_, inter_points_, last_exits_, 0, true,
+                                                            true, inter_faces_, inter_points_, last_exits_, looplimit, debug,
                                                             func_, elmAreas_, ptcl_done_,
-                                                            tolerance_);
+                                                            tolerance_, search_maps_);
 
         if (!success) {
             printf("[ERROR] ParticleTracer: Failed to trace particles through the mesh.\n");
             return false;
         }
 
-        // Migrate if the given value is true or not given at all
-        rebuild(migrate);
+        return true;
+    }
 
+    bool search(bool migrate = true) {
+        if (!trace(0, true)) return false;
+        rebuild(migrate);
         return true;
     }
 
@@ -116,6 +122,7 @@ private:
     Omega_h::Write<Omega_h::Real> inter_points_;
     Omega_h::Write<Omega_h::LO> last_exits_;
     Omega_h::Reals elmAreas_;
+    Omega_h::Reals search_maps_;
     Omega_h::Write<Omega_h::LO> ptcl_done_;
 
 

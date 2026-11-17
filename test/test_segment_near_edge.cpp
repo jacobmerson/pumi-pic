@@ -1,3 +1,4 @@
+#include <ppAssert.h>
 #include <Omega_h_file.hpp>
 #include <Omega_h_mesh.hpp>
 #include <pumipic_adjacency.hpp>
@@ -107,7 +108,7 @@ int main(int argc, char** argv) {
   }
   const bool verbose = argc == 3 && std::string(argv[2]) == "--trace";
   auto mesh = o::read_mesh_file(argv[1], library.world());
-  OMEGA_H_CHECK(mesh.dim() == 3 && library.world()->size() == 1);
+  PS_ALWAYS_ASSERT(mesh.dim() == 3 && library.world()->size() == 1);
 
   // Snapshot of particle 20359 from the million-particle, edge-initialized
   // CUDA test. Decimal literals preserve the captured double-precision bits.

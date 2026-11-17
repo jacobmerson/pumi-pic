@@ -1,3 +1,4 @@
+#include <ppAssert.h>
 /*
     * Test for find_exit_face() function in pumipic_adjacency.tpp
     * This test is for 2D mesh
@@ -234,7 +235,7 @@ bool test_2D_intersection(const std::string mesh_fname, p::Library *lib, bool wi
     bool found = p::search_mesh(*p_mesh, ptcls, particle_init_position,
         particle_final_position, pid_d, elem_ids, false, xface_id, inter_points, 100);
     auto check_destination = PS_LAMBDA(const int, const int pid, const bool mask) {
-      if (mask) OMEGA_H_CHECK(elem_ids[pid] == 2);
+      if (mask) PS_ALWAYS_ASSERT(elem_ids[pid] == 2);
     };
     p::parallel_for(ptcls, check_destination, "check_destination_without_outputs");
     // The single-point helper runs inside a kernel and shares segment intersection.
@@ -249,7 +250,7 @@ bool test_2D_intersection(const std::string mesh_fname, p::Library *lib, bool wi
       const auto parent = p::search_mesh_2d_pt(exposed, verts, coords, down, up,
           elmArea, p::makeVector2(pid, particle_init_position),
           p::makeVector2(pid, particle_final_position), pid, 1, loops);
-      OMEGA_H_CHECK(parent == 2);
+      PS_ALWAYS_ASSERT(parent == 2);
     };
     p::parallel_for(ptcls, check_point, "check_device_point_search");
 
@@ -264,7 +265,7 @@ bool test_2D_intersection(const std::string mesh_fname, p::Library *lib, bool wi
     found = p::search_mesh_2d(*p_mesh, ptcls, particle_init_position,
         particle_final_position, pid_d, legacy_ids, 100) && found;
     auto check_legacy = PS_LAMBDA(const int, const int pid, const bool mask) {
-      if (mask) OMEGA_H_CHECK(legacy_ids[pid] == (pid == 1 ? -1 : 2));
+      if (mask) PS_ALWAYS_ASSERT(legacy_ids[pid] == (pid == 1 ? -1 : 2));
     };
     p::parallel_for(ptcls, check_legacy, "check_legacy_sentinels");
     delete ptcls;
@@ -330,9 +331,9 @@ bool test_2D_intersection(const std::string mesh_fname, p::Library *lib, bool wi
     // check intersection points
     printf("INFO: Intersection points: x->o: %f %f, y->o: %f %f\n", xpoints_d_h[0],
            xpoints_d_h[1], xpoints_d_h[2], xpoints_d_h[3]);
-    // Both segments finish inside the top triangle, at their destination.
-    o::Vector<2> expected_final_xpoint_xo{0.0, 3.0};
-    o::Vector<2> expected_final_xpoint_yo{0.0, 3.0};
+    // Preserve Fuad's original 2D contract: return the last crossing point.
+    o::Vector<2> expected_final_xpoint_xo{0.882353, 0.882353};
+    o::Vector<2> expected_final_xpoint_yo{-0.882353, 0.882353};
     bool passed_xpoint_xo = is_close(xpoints_d_h[0], expected_final_xpoint_xo[0], 1e-4) &&
                             is_close(xpoints_d_h[1], expected_final_xpoint_xo[1], 1e-4);
     bool passed_xpoint_yo = is_close(xpoints_d_h[2], expected_final_xpoint_yo[0], 1e-4) &&

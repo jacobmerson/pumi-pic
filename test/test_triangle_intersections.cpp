@@ -1,3 +1,4 @@
+#include <ppAssert.h>
 /*
 * Properties of the function
 *   - It intersects a ray (not a line segment) with a triagle
@@ -33,7 +34,7 @@ OMEGA_H_DEVICE bool all_positive(const o::Vector<4> &a,
 }
 
 bool is_inside3D(o::Mesh &mesh, o::LO elem_id, const o::Vector<3> point) {
-  OMEGA_H_CHECK_PRINTF(mesh.dim() == 3, "Mesh is not 3D. Found dimension %d\n",
+  PS_ALWAYS_ASSERT_PRINTF(mesh.dim() == 3, "Mesh is not 3D. Found dimension %d\n",
                        mesh.dim());
   const auto &coords = mesh.coords();
   const auto &tet2nodes = mesh.ask_verts_of(o::REGION);

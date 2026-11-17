@@ -17,8 +17,8 @@ using Exec = Kokkos::DefaultExecutionSpace;
 
 int main(int argc, char** argv) {
   o::Library library(&argc, &argv);
-  if (argc < 5 || argc > 6) {
-    std::fprintf(stderr, "Usage: %s <2|3> <particles> <repetitions> <no-output|segment> [nonconvex]\n", argv[0]);
+  if (argc < 5 || argc > 8) {
+    std::fprintf(stderr, "Usage: %s <2|3> <particles> <repetitions> <no-output|segment> [nonconvex|contained] [general|legacy|cached]\n", argv[0]);
     return 1;
   }
   const int dim = std::stoi(argv[1]);
@@ -26,9 +26,21 @@ int main(int argc, char** argv) {
   const int repetitions = std::stoi(argv[3]);
   const std::string mode = argv[4];
   const bool segment = mode == "segment";
-  const bool nonconvex = argc == 6 && std::string(argv[5]) == "nonconvex";
+  bool nonconvex = false;
+  bool contained = false;
+  std::string api = "general";
+  for (int i = 5; i < argc; ++i) {
+    const std::string option = argv[i];
+    if (option == "nonconvex") nonconvex = true;
+    else if (option == "contained") contained = true;
+    else if (option == "general" || option == "legacy" || option == "cached") api = option;
+    else return 1;
+  }
   if ((dim != 2 && dim != 3) || count <= 0 || repetitions <= 0 ||
-      (mode != "no-output" && !segment) || (nonconvex && dim != 2)) return 1;
+      (mode != "no-output" && !segment) || (nonconvex && dim != 2) ||
+      (nonconvex && contained) ||
+      (api == "cached" && !segment) ||
+      (api == "legacy" && segment != (dim == 3))) return 1;
   OMEGA_H_CHECK(library.world()->size() == 1);
 
   o::Mesh mesh(&library);
@@ -86,7 +98,10 @@ int main(int argc, char** argv) {
       }
       for (int d = 0; d < 3; ++d) {
         origin(pid,d) = center[d];
-        target(pid,d) = d < dim ? 0.9 * center[d] + 0.049 + d * 0.0007 : 0;
+        // Strict convex combinations stay inside the initial simplex.
+        target(pid,d) = d >= dim ? 0 :
+            (contained ? 0.9 * center[d] + 0.1 * coords[dim * vertices[(dim+1)*e] + d] :
+                         0.9 * center[d] + 0.049 + d * 0.0007);
       }
     }
   };
@@ -95,16 +110,75 @@ int main(int argc, char** argv) {
   std::vector<double> times;
   o::Write<o::LO> parents, faces;
   o::Write<o::Real> points;
+  o::Write<o::LO> next, exits, done;
+  o::Reals areas;
+#ifdef PUMIPIC_HAS_SEARCH_MAPS
+  o::Reals search_maps;
+#endif
+  o::Real tolerance = 0;
+  double setup_ms = 0;
+  p::RemoveParticleOnGeometricModelExit<Particle, decltype(origin)> handler(mesh, true);
+  if (api == "cached") {
+    // Match ParticleTracer's retained areas, tolerance, and workspace. Call the
+    // tracer directly to exclude position updates and particle migration.
+    Kokkos::fence();
+    Kokkos::Timer setup;
+    areas = measure_elements_real(&mesh);
+#ifdef PUMIPIC_HAS_SEARCH_MAPS
+    search_maps = p::compute_search_maps(mesh);
+#endif
+    tolerance = p::compute_tolerance_from_area(areas);
+    parents = o::Write<o::LO>(particles->capacity(), -1);
+    next = o::Write<o::LO>(particles->capacity(), -1);
+    exits = o::Write<o::LO>(particles->capacity(), -1);
+    done = o::Write<o::LO>(particles->capacity(), 0);
+    faces = o::Write<o::LO>(particles->capacity(), -1);
+    points = o::Write<o::Real>(dim * particles->capacity(), 0);
+    Kokkos::fence();
+    setup_ms = setup.seconds() * 1000;
+  }
   // Include allocations and search setup in timing; exclude particle creation,
   // compilation, warm-up, output, and independent result validation.
   for (int iteration = -2; iteration < repetitions; ++iteration) {
-    parents = o::Write<o::LO>();
-    faces = o::Write<o::LO>();
-    points = o::Write<o::Real>();
+    if (api == "cached") {
+      // Replay the identical snapshot, restoring input parents outside timing.
+      // Completion reset remains inside timing, as in ParticleTracer::search.
+      auto restore = PS_LAMBDA(int e, int pid, bool mask) {
+        parents[pid] = next[pid] = mask ? e : -1;
+      };
+      p::parallel_for(particles.get(), restore, "restore_benchmark_parents");
+    } else {
+      parents = o::Write<o::LO>();
+      faces = o::Write<o::LO>();
+      points = o::Write<o::Real>();
+    }
     Kokkos::fence();
     Kokkos::Timer timer;
-    const bool found = p::search_mesh(mesh, particles.get(), origin, target, ids,
-                                     parents, segment, faces, points, 200);
+    bool found;
+    if (api == "cached") {
+      o::parallel_for(done.size(), OMEGA_H_LAMBDA(int i) { done[i] = 0; },
+                       "reset_benchmark_completion");
+      found = p::trace_particle_through_mesh(mesh, particles.get(), origin,
+          target, ids, parents, next, true, faces, points, exits, 200, false,
+          handler, areas, done, tolerance
+#ifdef PUMIPIC_HAS_SEARCH_MAPS
+          , search_maps
+#endif
+          );
+    } else if (api == "general") {
+      found = p::search_mesh(mesh, particles.get(), origin, target, ids,
+                            parents, segment, faces, points, 200);
+    } else if (dim == 2) {
+      parents = o::Write<o::LO>(particles->capacity(), -1);
+      found = p::search_mesh_2d(mesh, particles.get(), origin, target, ids, parents, 200);
+    } else {
+      // The original 3D API requires caller-allocated intersection buffers.
+      // Include the same allocations in every revision's measured call.
+      points = o::Write<o::Real>(3 * particles->capacity(), 0);
+      faces = o::Write<o::LO>(particles->capacity(), -1);
+      found = p::search_mesh_3d(mesh, particles.get(), origin, target, ids,
+                               parents, points, faces, 200);
+    }
     Kokkos::fence();
     const double seconds = timer.seconds();
     if (!found) return 2;
@@ -148,9 +222,9 @@ int main(int argc, char** argv) {
   OMEGA_H_CHECK(o::HostRead<o::LO>(active)[0] == count);
   std::sort(times.begin(), times.end());
   const double median = times[times.size()/2];
-  std::printf("SEARCH_RESULT backend=%s dimension=%d mode=%s particles=%d repetitions=%d "
-              "nonconvex=%d median_ms=%.6f particles_per_second=%.0f invalid=%d\n",
-              Exec::name(), dim, mode.c_str(), count, repetitions, nonconvex,
-              median * 1000, count / median, errors);
+  std::printf("SEARCH_RESULT backend=%s dimension=%d mode=%s api=%s particles=%d repetitions=%d "
+              "nonconvex=%d contained=%d setup_ms=%.6f median_ms=%.6f particles_per_second=%.0f invalid=%d\n",
+              Exec::name(), dim, mode.c_str(), api.c_str(), count, repetitions, nonconvex, contained,
+              setup_ms, median * 1000, count / median, errors);
   return errors == 0 ? 0 : 2;
 }

@@ -19,6 +19,17 @@ namespace ps = particle_structs;
 
 namespace pumipic {
 
+#define PUMIPIC_HAS_SEARCH_MAPS 1
+inline o::Reals compute_search_maps(o::Mesh& mesh);
+
+enum class LegacySearchKind { two_dimensional, three_dimensional, overload };
+
+template <class ParticleType, typename Origin, typename Target, typename Ids>
+bool search_mesh_legacy(o::Mesh& mesh, ParticleStructure<ParticleType>* particles,
+    Origin origin, Target target, Ids ids, o::Write<o::LO>& elements,
+    o::Write<o::Real>& points, o::Write<o::LO>& faces,
+    LegacySearchKind kind, int looplimit, int debug);
+
   /*
     Top Level adjacency search routine
 
@@ -325,8 +336,8 @@ bool search_mesh_3d(o::Mesh& mesh, ParticleStruct* particles,
     o::Write<o::Real>& points, o::Write<o::LO>& faces,
     int looplimit = 0, int debug = 0) {
   OMEGA_H_CHECK(mesh.dim() == 3);
-  return search_mesh(mesh, particles, origin, target, ids, elements, true,
-                     faces, points, looplimit, debug);
+  return search_mesh_legacy(mesh, particles, origin, target, ids, elements,
+      points, faces, LegacySearchKind::three_dimensional, looplimit, debug);
 }
 
 template <class ParticleType, typename Origin, typename Ids, typename Target = Origin>
@@ -334,8 +345,8 @@ bool search_mesh(o::Mesh& mesh, ParticleStructure<ParticleType>* particles,
     Origin origin, Target target, Ids ids, o::Write<o::LO>& elements,
     o::Write<o::Real>& points, o::Write<o::LO>& faces,
     int looplimit = 0, int debug = 0) {
-  return search_mesh(mesh, particles, origin, target, ids, elements, true,
-                     faces, points, looplimit, debug);
+  return search_mesh_legacy(mesh, particles, origin, target, ids, elements,
+      points, faces, LegacySearchKind::overload, looplimit, debug);
 }
 
 // To interpoalte field stored at vertices. Field has dof components, and 
@@ -599,8 +610,8 @@ bool search_mesh_2d(o::Mesh& mesh, ParticleStruct* particles,
   parallel_for(particles, initialize, "search_2d_initialize");
   o::Write<o::LO> faces;
   o::Write<o::Real> points;
-  const bool found = search_mesh(mesh, particles, origin, target, ids, elements,
-                                 false, faces, points, looplimit, debug);
+  const bool found = search_mesh_legacy(mesh, particles, origin, target, ids,
+      elements, points, faces, LegacySearchKind::two_dimensional, looplimit, debug);
   if (!found) {
     const auto vertices = mesh.ask_elem_verts();
     const auto coords = mesh.coords();
@@ -657,7 +668,9 @@ OMEGA_H_DEVICE o::LO search_mesh_2d_pt(const o::Read<o::I8> side_is_exposed,
     for (int side = 0; side < 3; ++side)
       if (edges[side] == lastEdge) previous_side = side;
     o::Vector<2> point;
-    const auto side = find_segment_exit_edge(triangle, ptclOrigin, ptclDest,
+    // Preserve the legacy closed-element completion rule at edges/vertices.
+    const bool contained = all_positive(o::barycentric_from_global<2,2>(ptclDest, triangle));
+    const auto side = contained ? -1 : find_segment_exit_edge(triangle, ptclOrigin, ptclDest,
                                               previous_side, EPSILON, point);
     ptcl_done = side == -1;
     lastEdge = ptcl_done ? -1 : edges[side];

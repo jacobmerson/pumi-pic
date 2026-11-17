@@ -1,3 +1,4 @@
+#include <ppAssert.h>
 //
 // Created by Fuad Hasan on 2/12/25.
 //
@@ -178,11 +179,11 @@ int main(int argc, char **argv) {
     }
 
     // ******************************************* Checks *********************************************************//
-    OMEGA_H_CHECK_PRINTF(inter_faces.size() == ptcls->capacity(), "inter faces and ptcls capacity mismatch(%d,%d)",
+    PS_ALWAYS_ASSERT_PRINTF(inter_faces.size() == ptcls->capacity(), "inter faces and ptcls capacity mismatch(%d,%d)",
                          inter_faces.size(), ptcls->capacity());
-    OMEGA_H_CHECK_PRINTF(elem_ids.size() == ptcls->capacity(), "elem ids and ptcls capacity mismatch(%d,%d)",
+    PS_ALWAYS_ASSERT_PRINTF(elem_ids.size() == ptcls->capacity(), "elem ids and ptcls capacity mismatch(%d,%d)",
                          elem_ids.size(), ptcls->capacity());
-    OMEGA_H_CHECK_PRINTF(elem_ids.size() == next_elements.size(), "elem ids and next elements size mismatch(%d,%d)",
+    PS_ALWAYS_ASSERT_PRINTF(elem_ids.size() == next_elements.size(), "elem ids and next elements size mismatch(%d,%d)",
                          elem_ids.size(), next_elements.size());
 
     Omega_h::Vector<3> expected_intersection {0.625, 0.625, 0.25};
@@ -190,18 +191,18 @@ int main(int argc, char **argv) {
         if (mask>0) {
             printf("Pid %d Intersection Face %d\n", pid, inter_faces[pid]);
             printf("Pid %d Last Exit %d\n", pid, last_exit[pid]);
-            OMEGA_H_CHECK_PRINTF(last_exit[pid] == 10, "Expected face 10 between cell 0 and 5 but found %d\n", last_exit[pid]);
+            PS_ALWAYS_ASSERT_PRINTF(last_exit[pid] == 10, "Expected face 10 between cell 0 and 5 but found %d\n", last_exit[pid]);
 
             printf("Pid %d intersects at (%f, %f, %f)\n", pid, inter_points[pid*3], inter_points[pid*3+1], inter_points[pid*3+2]);
-            OMEGA_H_CHECK_PRINTF(is_close_d(inter_points[pid*3], expected_intersection[0]), "Expected %f, found %f\n", expected_intersection[0], inter_points[pid*3]);
-            OMEGA_H_CHECK_PRINTF(is_close_d(inter_points[pid*3+1], expected_intersection[1]), "Expected %f, found %f\n", expected_intersection[1], inter_points[pid*3+1]);
-            OMEGA_H_CHECK_PRINTF(is_close_d(inter_points[pid*3+2], expected_intersection[2]), "Expected %f, found %f\n", expected_intersection[2], inter_points[pid*3+2]);
+            PS_ALWAYS_ASSERT_PRINTF(is_close_d(inter_points[pid*3], expected_intersection[0]), "Expected %f, found %f\n", expected_intersection[0], inter_points[pid*3]);
+            PS_ALWAYS_ASSERT_PRINTF(is_close_d(inter_points[pid*3+1], expected_intersection[1]), "Expected %f, found %f\n", expected_intersection[1], inter_points[pid*3+1]);
+            PS_ALWAYS_ASSERT_PRINTF(is_close_d(inter_points[pid*3+2], expected_intersection[2]), "Expected %f, found %f\n", expected_intersection[2], inter_points[pid*3+2]);
 
             printf("Pid %d Elem Id %d\n", pid, elem_ids[pid]);
-            OMEGA_H_CHECK_PRINTF(elem_ids[pid] == 0, "Expected element 0 but found %d\n", elem_ids[pid]);
+            PS_ALWAYS_ASSERT_PRINTF(elem_ids[pid] == 0, "Expected element 0 but found %d\n", elem_ids[pid]);
 
             printf("Pid %d Next Element %d\n", pid, next_elements[pid]);
-            OMEGA_H_CHECK_PRINTF(next_elements[pid] == 5, "Expected next element 5 but found %d\n", next_elements[pid]);
+            PS_ALWAYS_ASSERT_PRINTF(next_elements[pid] == 5, "Expected next element 5 but found %d\n", next_elements[pid]);
         }
     };
     pumipic::parallel_for(ptcls, check_arrays, "check arrays");
@@ -258,11 +259,11 @@ int main(int argc, char **argv) {
     }
 
     // ******************************************* Checks *********************************************************//
-    OMEGA_H_CHECK_PRINTF(inter_faces.size() == ptcls->capacity(), "inter faces and ptcls capacity mismatch(%d,%d)",
+    PS_ALWAYS_ASSERT_PRINTF(inter_faces.size() == ptcls->capacity(), "inter faces and ptcls capacity mismatch(%d,%d)",
                          inter_faces.size(), ptcls->capacity());
-    OMEGA_H_CHECK_PRINTF(elem_ids.size() == ptcls->capacity(), "elem ids and ptcls capacity mismatch(%d,%d)",
+    PS_ALWAYS_ASSERT_PRINTF(elem_ids.size() == ptcls->capacity(), "elem ids and ptcls capacity mismatch(%d,%d)",
                          elem_ids.size(), ptcls->capacity());
-    OMEGA_H_CHECK_PRINTF(elem_ids.size() == next_elements.size(), "elem ids and next elements size mismatch(%d,%d)",
+    PS_ALWAYS_ASSERT_PRINTF(elem_ids.size() == next_elements.size(), "elem ids and next elements size mismatch(%d,%d)",
                          elem_ids.size(), next_elements.size());
 
     // expected intersection point is the same as the particle destination
@@ -270,22 +271,22 @@ int main(int argc, char **argv) {
         if (mask>0) {
             printf("Pid %d Intersection Face %d\n", pid, inter_faces[pid]);
             printf("Pid %d Last Exit %d\n", pid, last_exit[pid]);
-            OMEGA_H_CHECK_PRINTF(last_exit[pid] == -1, "Expected no intersection but found %d\n", last_exit[pid]);
+            PS_ALWAYS_ASSERT_PRINTF(last_exit[pid] == -1, "Expected no intersection but found %d\n", last_exit[pid]);
 
             printf("Pid %d Elem Id %d\n", pid, elem_ids[pid]);
-            OMEGA_H_CHECK_PRINTF(elem_ids[pid] == 0, "Expected element 0 but found %d\n", elem_ids[pid]);
+            PS_ALWAYS_ASSERT_PRINTF(elem_ids[pid] == 0, "Expected element 0 but found %d\n", elem_ids[pid]);
 
             printf("Pid %d intersects (reaches) at (%f, %f, %f) and expected (%f, %f, %f)\n",
                    pid,
                    inter_points[pid*3], inter_points[pid*3+1], inter_points[pid*3+2],
                    another_location_in_cell0[0], another_location_in_cell0[1], another_location_in_cell0[2]);
 
-            OMEGA_H_CHECK_PRINTF(is_close_d(inter_points[pid*3], another_location_in_cell0[0]), "Expected %f, found %f\n", another_location_in_cell0[0], inter_points[pid * 3]);
-            OMEGA_H_CHECK_PRINTF(is_close_d(inter_points[pid*3+1], another_location_in_cell0[1]), "Expected %f, found %f\n", another_location_in_cell0[1], inter_points[pid * 3 + 1]);
-            OMEGA_H_CHECK_PRINTF(is_close_d(inter_points[pid*3+2], another_location_in_cell0[2]), "Expected %f, found %f\n", another_location_in_cell0[2], inter_points[pid * 3 + 2]);
+            PS_ALWAYS_ASSERT_PRINTF(is_close_d(inter_points[pid*3], another_location_in_cell0[0]), "Expected %f, found %f\n", another_location_in_cell0[0], inter_points[pid * 3]);
+            PS_ALWAYS_ASSERT_PRINTF(is_close_d(inter_points[pid*3+1], another_location_in_cell0[1]), "Expected %f, found %f\n", another_location_in_cell0[1], inter_points[pid * 3 + 1]);
+            PS_ALWAYS_ASSERT_PRINTF(is_close_d(inter_points[pid*3+2], another_location_in_cell0[2]), "Expected %f, found %f\n", another_location_in_cell0[2], inter_points[pid * 3 + 2]);
 
             printf("Pid %d Next Element %d\n", pid, next_elements[pid]);
-            OMEGA_H_CHECK_PRINTF(next_elements[pid] == 0, "Expected next element 0 but found %d\n", next_elements[pid]);
+            PS_ALWAYS_ASSERT_PRINTF(next_elements[pid] == 0, "Expected next element 0 but found %d\n", next_elements[pid]);
         }
     };
     pumipic::parallel_for(ptcls, check_move_in_same_element, "check when particles move inside the same element as the origin(0 here)");
@@ -345,35 +346,35 @@ int main(int argc, char **argv) {
     }
 
     // ******************************************* Checks *********************************************************//
-    OMEGA_H_CHECK_PRINTF(inter_faces.size() == ptcls->capacity(), "inter faces and ptcls capacity mismatch(%d,%d)",
+    PS_ALWAYS_ASSERT_PRINTF(inter_faces.size() == ptcls->capacity(), "inter faces and ptcls capacity mismatch(%d,%d)",
                          inter_faces.size(), ptcls->capacity());
-    OMEGA_H_CHECK_PRINTF(elem_ids.size() == ptcls->capacity(), "elem ids and ptcls capacity mismatch(%d,%d)",
+    PS_ALWAYS_ASSERT_PRINTF(elem_ids.size() == ptcls->capacity(), "elem ids and ptcls capacity mismatch(%d,%d)",
                          elem_ids.size(), ptcls->capacity());
-    OMEGA_H_CHECK_PRINTF(next_elements.size() == ptcls->capacity(), "next elem size and capacity mismatch(%d,%d)",
+    PS_ALWAYS_ASSERT_PRINTF(next_elements.size() == ptcls->capacity(), "next elem size and capacity mismatch(%d,%d)",
                          next_elements.size(), ptcls->capacity());
-    OMEGA_H_CHECK_PRINTF(inter_points.size() == ptcls->capacity()*3, "inter points and ptcls capacity mismatch(%d,%d)",
+    PS_ALWAYS_ASSERT_PRINTF(inter_points.size() == ptcls->capacity()*3, "inter points and ptcls capacity mismatch(%d,%d)",
                          inter_points.size(), ptcls->capacity()*3);
 
     auto check_move_outside = PS_LAMBDA(const int& e, const int& pid, const int& mask){
         if (mask>0) {
             printf("Pid %d Intersection Face %d\n", pid, inter_faces[pid]);
             printf("Pid %d Last Exit %d\n", pid, last_exit[pid]);
-            OMEGA_H_CHECK_PRINTF(last_exit[pid] == 0, "Expected face 0 but found %d\n", last_exit[pid]);
+            PS_ALWAYS_ASSERT_PRINTF(last_exit[pid] == 0, "Expected face 0 but found %d\n", last_exit[pid]);
 
             printf("Pid %d intersects (reaches) at (%f, %f, %f) and expected (%f, %f, %f)\n",
                    pid,
                    inter_points[pid*3], inter_points[pid*3+1], inter_points[pid*3+2],
                    expected_intersection[0], expected_intersection[1], expected_intersection[2]);
 
-            OMEGA_H_CHECK_PRINTF(is_close_d(inter_points[pid*3], expected_intersection[0]), "Expected %f, found %f\n", expected_intersection[0], inter_points[pid * 3]);
-            OMEGA_H_CHECK_PRINTF(is_close_d(inter_points[pid*3+1], expected_intersection[1]), "Expected %f, found %f\n", expected_intersection[1], inter_points[pid * 3 + 1]);
-            OMEGA_H_CHECK_PRINTF(is_close_d(inter_points[pid*3+2], expected_intersection[2]), "Expected %f, found %f\n", expected_intersection[2], inter_points[pid * 3 + 2]);
+            PS_ALWAYS_ASSERT_PRINTF(is_close_d(inter_points[pid*3], expected_intersection[0]), "Expected %f, found %f\n", expected_intersection[0], inter_points[pid * 3]);
+            PS_ALWAYS_ASSERT_PRINTF(is_close_d(inter_points[pid*3+1], expected_intersection[1]), "Expected %f, found %f\n", expected_intersection[1], inter_points[pid * 3 + 1]);
+            PS_ALWAYS_ASSERT_PRINTF(is_close_d(inter_points[pid*3+2], expected_intersection[2]), "Expected %f, found %f\n", expected_intersection[2], inter_points[pid * 3 + 2]);
 
             printf("Pid %d Elem Id %d\n", pid, elem_ids[pid]);
-            OMEGA_H_CHECK_PRINTF(elem_ids[pid] == 0, "Expected element 0 but found %d\n", elem_ids[pid]);
+            PS_ALWAYS_ASSERT_PRINTF(elem_ids[pid] == 0, "Expected element 0 but found %d\n", elem_ids[pid]);
 
             printf("Pid %d Next Element %d\n", pid, next_elements[pid]);
-            OMEGA_H_CHECK_PRINTF(next_elements[pid] == -1, "Expected next element -1 but found %d\n", next_elements[pid]);
+            PS_ALWAYS_ASSERT_PRINTF(next_elements[pid] == -1, "Expected next element -1 but found %d\n", next_elements[pid]);
         }
     };
     pumipic::parallel_for(ptcls, check_move_outside, "check when particles move outside the mesh");

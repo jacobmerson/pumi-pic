@@ -1,3 +1,4 @@
+#include <ppAssert.h>
 //
 // Created by Fuad Hasan on 2/25/25.
 //
@@ -187,7 +188,8 @@ int main(int argc, char* argv[]){
 
 
     // Exercise the compatibility APIs on stationary, interior, and leaking
-    // trajectories and compare their full outputs with the common entry point.
+    // trajectories. Legacy boundary outputs remain untouched for non-exits;
+    // this differs deliberately from the general API's destination outputs.
     Kokkos::View<o::Real*[3], ExeSpace> origin_view("origin_view", ptcls->capacity());
     auto copy_origin = PS_LAMBDA(const int, const int pid, const bool mask) {
       if (mask)
@@ -195,8 +197,9 @@ int main(int argc, char* argv[]){
     };
     p::parallel_for(ptcls, copy_origin, "copy_origin_view");
     for (int api = 0; api < 2; ++api) {
-      o::Write<o::LO> legacy_elements, legacy_faces;
-      o::Write<o::Real> legacy_points;
+      o::Write<o::LO> legacy_elements;
+      o::Write<o::LO> legacy_faces(ptcls->capacity(), -99);
+      o::Write<o::Real> legacy_points(3*ptcls->capacity(), -777.0);
       bool legacy_success;
       if (api == 0)
         legacy_success = p::search_mesh_3d(mesh, ptcls, origin_view, particle_dest,
@@ -205,24 +208,29 @@ int main(int argc, char* argv[]){
         legacy_success = p::search_mesh<Particle, decltype(particle_orig), decltype(particle_id)>(
             mesh, ptcls, particle_orig, particle_dest,
             particle_id, legacy_elements, legacy_points, legacy_faces, 100);
-      OMEGA_H_CHECK(legacy_success);
+      PS_ALWAYS_ASSERT(legacy_success);
       auto compare = PS_LAMBDA(const int, const int pid, const bool mask) {
         if (!mask) return;
-        OMEGA_H_CHECK(legacy_elements[pid] == elem_ids[pid]);
-        OMEGA_H_CHECK(legacy_faces[pid] == interFaces[pid]);
-        for (int d = 0; d < 3; ++d)
-          OMEGA_H_CHECK(p::almost_equal(legacy_points[3*pid+d], interPoints[3*pid+d], 1e-10));
+        PS_ALWAYS_ASSERT(legacy_elements[pid] == elem_ids[pid]);
+        if (legacy_elements[pid] == -1) {
+          PS_ALWAYS_ASSERT(legacy_faces[pid] == interFaces[pid]);
+          for (int d = 0; d < 3; ++d)
+            PS_ALWAYS_ASSERT(p::almost_equal(legacy_points[3*pid+d], interPoints[3*pid+d], 1e-10));
+        } else {
+          PS_ALWAYS_ASSERT(legacy_faces[pid] == -99);
+          for (int d = 0; d < 3; ++d) PS_ALWAYS_ASSERT(legacy_points[3*pid+d] == -777.0);
+        }
       };
       p::parallel_for(ptcls, compare, "compare_legacy_search");
     }
 
     // ----------------------------------- Check Results -----------------------------------//
     // check sizes
-    OMEGA_H_CHECK_PRINTF(elem_ids.size() == ptcls->capacity(), "elem_ids size %d != ptcls capacity %d\n",
+    PS_ALWAYS_ASSERT_PRINTF(elem_ids.size() == ptcls->capacity(), "elem_ids size %d != ptcls capacity %d\n",
                          elem_ids.size(), ptcls->capacity());
-    OMEGA_H_CHECK_PRINTF(interFaces.size() == ptcls->capacity(), "interFaces size %d != ptcls capacity %d\n",
+    PS_ALWAYS_ASSERT_PRINTF(interFaces.size() == ptcls->capacity(), "interFaces size %d != ptcls capacity %d\n",
                          interFaces.size(), ptcls->capacity());
-    OMEGA_H_CHECK_PRINTF(interPoints.size() == 3*ptcls->capacity(), "interPoints size %d != 3 x ptcls capacity %d\n",
+    PS_ALWAYS_ASSERT_PRINTF(interPoints.size() == 3*ptcls->capacity(), "interPoints size %d != 3 x ptcls capacity %d\n",
                          interPoints.size(), 3*ptcls->capacity());
 
     Omega_h::Few<Omega_h::LO, 5> expected_elem_ids = {0, 0, 3, -1, -1};
@@ -240,17 +248,17 @@ int main(int argc, char* argv[]){
                    interPoints[3*pid], interPoints[3*pid+1], interPoints[3*pid+2],
                    expected_interPoints[pid][0], expected_interPoints[pid][1], expected_interPoints[pid][2]);
 
-        OMEGA_H_CHECK_PRINTF(elem_ids[pid] == expected_elem_ids[pid], "Particle %d: Expected elem_id %d != found elem_id %d\n",
+        PS_ALWAYS_ASSERT_PRINTF(elem_ids[pid] == expected_elem_ids[pid], "Particle %d: Expected elem_id %d != found elem_id %d\n",
                              pid, expected_elem_ids[pid], elem_ids[pid]);
-        OMEGA_H_CHECK_PRINTF(interFaces[pid] == expected_interFaces[pid], "Particle %d: Expected interFace %d != found interFace %d\n",
+        PS_ALWAYS_ASSERT_PRINTF(interFaces[pid] == expected_interFaces[pid], "Particle %d: Expected interFace %d != found interFace %d\n",
                              pid, expected_interFaces[pid], interFaces[pid]);
-        OMEGA_H_CHECK_PRINTF(is_close_d(interPoints[3*pid], expected_interPoints[pid][0], 1e-10),
+        PS_ALWAYS_ASSERT_PRINTF(is_close_d(interPoints[3*pid], expected_interPoints[pid][0], 1e-10),
                              "Particle %d: Expected interPoint x %f != found interPoint x %f\n",
                              pid, expected_interPoints[pid][0], interPoints[3*pid]);
-        OMEGA_H_CHECK_PRINTF(is_close_d(interPoints[3*pid+1], expected_interPoints[pid][1], 1e-10),
+        PS_ALWAYS_ASSERT_PRINTF(is_close_d(interPoints[3*pid+1], expected_interPoints[pid][1], 1e-10),
                              "Particle %d: Expected interPoint y %f != found interPoint y %f\n",
                              pid, expected_interPoints[pid][1], interPoints[3*pid+1]);
-        OMEGA_H_CHECK_PRINTF(is_close_d(interPoints[3*pid+2], expected_interPoints[pid][2], 1e-10),
+        PS_ALWAYS_ASSERT_PRINTF(is_close_d(interPoints[3*pid+2], expected_interPoints[pid][2], 1e-10),
                              "Particle %d: Expected interPoint z %f != found interPoint z %f\n",
                              pid, expected_interPoints[pid][2], interPoints[3*pid+2]);
         }
@@ -285,7 +293,7 @@ void print_test_info() {
 }
 
 bool is_inside3D(o::Mesh &mesh, o::LO elem_id, const o::Vector<3> point) {
-    OMEGA_H_CHECK_PRINTF(mesh.dim() == 3, "Mesh is not 3D. Found dimension %d\n",
+    PS_ALWAYS_ASSERT_PRINTF(mesh.dim() == 3, "Mesh is not 3D. Found dimension %d\n",
                          mesh.dim());
     const auto &coords = mesh.coords();
     const auto &tet2nodes = mesh.ask_verts_of(o::REGION);

@@ -17,12 +17,30 @@ mpi_test(test_triangle_intersections 1 ./test_triangle_intersections ${TEST_DATA
 mpi_test(test_search_mesh_gmsh 1 ./test_search_mesh_gmsh ${TEST_DATA_DIR}/cube6tet.msh)
 mpi_test(test_particle_search 1 ./test_particle_search ${TEST_DATA_DIR}/cube6tet.msh)
 mpi_test(test_segment_near_edge 1 ./test_segment_near_edge ${TEST_DATA_DIR}/cube/7k.osh)
+mpi_test(test_contained_segment 1 ./test_contained_segment ${TEST_DATA_DIR}/cube/7k.osh)
+mpi_test(test_shared_face_recovery 1 ./test_search_boundary_regressions shared-face)
+mpi_test(test_edge_exit_selection 1 ./test_search_boundary_regressions edge-exit)
+mpi_test(test_trace_execution_2d 1 ./test_trace_execution 2)
+mpi_test(test_trace_execution_3d 1 ./test_trace_execution 3)
+mpi_test(test_search_oracle_2d 1 ./test_search_correctness 2)
+mpi_test(test_search_oracle_3d 1 ./test_search_correctness 3)
+mpi_test(test_search_map_certification_2d 1 ./test_search_map_certification 2)
+mpi_test(test_search_map_certification_3d 1 ./test_search_map_certification 3)
+add_test(NAME test_always_assert COMMAND ${CMAKE_COMMAND}
+  -DASSERT_PROBE=$<TARGET_FILE:test_always_assert>
+  -P ${CMAKE_CURRENT_SOURCE_DIR}/check_always_assert.cmake)
+set_tests_properties(test_always_assert PROPERTIES LABELS "search" TIMEOUT 180)
 
 set_tests_properties(
   test_trace_particle_through_mesh test_search_mesh test_ParticleTracer
   test_adj_2d test_adj_3d test_find_exit_face test_search_no_intersections_2d
   test_find_exit_face_3D test_search_no_intersections_3d test_line_edge_2d
   test_triangle_intersections test_search_mesh_gmsh test_particle_search test_segment_near_edge
+  test_contained_segment
+  test_shared_face_recovery test_edge_exit_selection
+  test_trace_execution_2d test_trace_execution_3d
+  test_search_oracle_2d test_search_oracle_3d
+  test_search_map_certification_2d test_search_map_certification_3d
   PROPERTIES LABELS "search" TIMEOUT 120)
 
 mpi_test(moller_trumbore_test 1

@@ -1,3 +1,4 @@
+#include <ppAssert.h>
 /*
  * Fuad's two-trajectory Gmsh regression: one particle stops inside element 12,
  * and one leaves the domain through face 16. Under the line-segment API, a
@@ -120,7 +121,7 @@ void printf_face_info(o::Mesh &mesh, o::LOs faceIds, bool all = false) {
 }
 
 bool is_inside3D(o::Mesh &mesh, o::LO elem_id, const o::Vector<3> point) {
-  OMEGA_H_CHECK_PRINTF(mesh.dim() == 3, "Mesh is not 3D. Found dimension %d\n",
+  PS_ALWAYS_ASSERT_PRINTF(mesh.dim() == 3, "Mesh is not 3D. Found dimension %d\n",
                        mesh.dim());
   const auto &coords = mesh.coords();
   const auto &tet2nodes = mesh.ask_verts_of(o::REGION);

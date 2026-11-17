@@ -1,3 +1,4 @@
+#include <ppAssert.h>
 //
 // Created by Fuad Hasan on 2/26/25.
 //
@@ -176,7 +177,23 @@ int main(int argc, char* argv[]){
     pumipic::RemoveParticleOnGeometricModelExit<Particle, decltype(particle_orig)> native_handler(mesh, true);
     auto particle_tracer = ParticleTracer(picparts, ptcls, native_handler);
 
-    bool tracer_success = particle_tracer.search();
+    bool tracer_success = particle_tracer.trace();
+    const Omega_h::Few<Omega_h::Vector<3>, 5> original_targets = {
+        p0_dest, p1_dest, p2_dest, p3_dest, p4_dest};
+    o::Write<o::LO> position_errors(1,0);
+    auto check_trace_preserves_positions = PS_LAMBDA(int, int pid, bool mask) {
+        if (!mask) return;
+        for (int d = 0; d < 3; ++d) {
+            if (particle_orig(pid,d) != particle_initial_loc[d] ||
+                particle_dest(pid,d) != original_targets[pid][d])
+                Kokkos::atomic_add(&position_errors[0],1);
+        }
+    };
+    pumipic::parallel_for(ptcls, check_trace_preserves_positions,
+                         "check_trace_preserves_positions");
+    if (o::HostRead<o::LO>(position_errors)[0])
+        throw std::runtime_error("trace changed particle positions");
+    if (tracer_success) particle_tracer.rebuild(true);
 
 
     auto elem_ids = particle_tracer.getElementIds();
@@ -192,11 +209,11 @@ int main(int argc, char* argv[]){
 
     // ----------------------------------- Check Results -----------------------------------//
     // check sizes
-    OMEGA_H_CHECK_PRINTF(elem_ids.size() == ptcls->capacity(), "elem_ids size %d != ptcls capacity %d\n",
+    PS_ALWAYS_ASSERT_PRINTF(elem_ids.size() == ptcls->capacity(), "elem_ids size %d != ptcls capacity %d\n",
                          elem_ids.size(), ptcls->capacity());
-    OMEGA_H_CHECK_PRINTF(interFaces.size() == ptcls->capacity(), "interFaces size %d != ptcls capacity %d\n",
+    PS_ALWAYS_ASSERT_PRINTF(interFaces.size() == ptcls->capacity(), "interFaces size %d != ptcls capacity %d\n",
                          interFaces.size(), ptcls->capacity());
-    OMEGA_H_CHECK_PRINTF(interPoints.size() == 3*ptcls->capacity(), "interPoints size %d != 3 x ptcls capacity %d\n",
+    PS_ALWAYS_ASSERT_PRINTF(interPoints.size() == 3*ptcls->capacity(), "interPoints size %d != 3 x ptcls capacity %d\n",
                          interPoints.size(), 3*ptcls->capacity());
 
     Omega_h::Few<Omega_h::LO, 5> expected_elem_ids = {0, 0, 3, -1, -1};
@@ -211,17 +228,17 @@ int main(int argc, char* argv[]){
                    interPoints[3*pid], interPoints[3*pid+1], interPoints[3*pid+2],
                    expected_interPoints[pid][0], expected_interPoints[pid][1], expected_interPoints[pid][2]);
 
-            OMEGA_H_CHECK_PRINTF(elem_ids[pid] == expected_elem_ids[pid], "Particle %d: Expected elem_id %d != found elem_id %d\n",
+            PS_ALWAYS_ASSERT_PRINTF(elem_ids[pid] == expected_elem_ids[pid], "Particle %d: Expected elem_id %d != found elem_id %d\n",
                                  pid, expected_elem_ids[pid], elem_ids[pid]);
-            OMEGA_H_CHECK_PRINTF(interFaces[pid] == expected_interFaces[pid], "Particle %d: Expected interFace %d != found interFace %d\n",
+            PS_ALWAYS_ASSERT_PRINTF(interFaces[pid] == expected_interFaces[pid], "Particle %d: Expected interFace %d != found interFace %d\n",
                                  pid, expected_interFaces[pid], interFaces[pid]);
-            OMEGA_H_CHECK_PRINTF(is_close_d(interPoints[3*pid], expected_interPoints[pid][0]),
+            PS_ALWAYS_ASSERT_PRINTF(is_close_d(interPoints[3*pid], expected_interPoints[pid][0]),
                                  "Particle %d: Expected interPoint x %f != found interPoint x %f\n",
                                  pid, expected_interPoints[pid][0], interPoints[3*pid]);
-            OMEGA_H_CHECK_PRINTF(is_close_d(interPoints[3*pid+1], expected_interPoints[pid][1]),
+            PS_ALWAYS_ASSERT_PRINTF(is_close_d(interPoints[3*pid+1], expected_interPoints[pid][1]),
                                  "Particle %d: Expected interPoint y %f != found interPoint y %f\n",
                                  pid, expected_interPoints[pid][1], interPoints[3*pid+1]);
-            OMEGA_H_CHECK_PRINTF(is_close_d(interPoints[3*pid+2], expected_interPoints[pid][2]),
+            PS_ALWAYS_ASSERT_PRINTF(is_close_d(interPoints[3*pid+2], expected_interPoints[pid][2]),
                                  "Particle %d: Expected interPoint z %f != found interPoint z %f\n",
                                  pid, expected_interPoints[pid][2], interPoints[3*pid+2]);
         }
@@ -283,17 +300,17 @@ int main(int argc, char* argv[]){
                    interPoints[3*pid], interPoints[3*pid+1], interPoints[3*pid+2],
                    expected_interPoints[pid][0], expected_interPoints[pid][1], expected_interPoints[pid][2]);
 
-            OMEGA_H_CHECK_PRINTF(elem_ids[pid] == expected_elem_ids[pid], "Particle %d: Expected elem_id %d != found elem_id %d\n",
+            PS_ALWAYS_ASSERT_PRINTF(elem_ids[pid] == expected_elem_ids[pid], "Particle %d: Expected elem_id %d != found elem_id %d\n",
                                  pid, expected_elem_ids[pid], elem_ids[pid]);
-            OMEGA_H_CHECK_PRINTF(interFaces[pid] == expected_interFaces[pid], "Particle %d: Expected interFace %d != found interFace %d\n",
+            PS_ALWAYS_ASSERT_PRINTF(interFaces[pid] == expected_interFaces[pid], "Particle %d: Expected interFace %d != found interFace %d\n",
                                  pid, expected_interFaces[pid], interFaces[pid]);
-            OMEGA_H_CHECK_PRINTF(is_close_d(interPoints[3*pid], expected_interPoints[pid][0]),
+            PS_ALWAYS_ASSERT_PRINTF(is_close_d(interPoints[3*pid], expected_interPoints[pid][0]),
                                  "Particle %d: Expected interPoint x %f != found interPoint x %f\n",
                                  pid, expected_interPoints[pid][0], interPoints[3*pid]);
-            OMEGA_H_CHECK_PRINTF(is_close_d(interPoints[3*pid+1], expected_interPoints[pid][1]),
+            PS_ALWAYS_ASSERT_PRINTF(is_close_d(interPoints[3*pid+1], expected_interPoints[pid][1]),
                                  "Particle %d: Expected interPoint y %f != found interPoint y %f\n",
                                  pid, expected_interPoints[pid][1], interPoints[3*pid+1]);
-            OMEGA_H_CHECK_PRINTF(is_close_d(interPoints[3*pid+2], expected_interPoints[pid][2]),
+            PS_ALWAYS_ASSERT_PRINTF(is_close_d(interPoints[3*pid+2], expected_interPoints[pid][2]),
                                  "Particle %d: Expected interPoint z %f != found interPoint z %f\n",
                                  pid, expected_interPoints[pid][2], interPoints[3*pid+2]);
         }
@@ -327,7 +344,7 @@ void print_test_info() {
 }
 
 bool is_inside3D(o::Mesh &mesh, o::LO elem_id, const o::Vector<3> point) {
-    OMEGA_H_CHECK_PRINTF(mesh.dim() == 3, "Mesh is not 3D. Found dimension %d\n",
+    PS_ALWAYS_ASSERT_PRINTF(mesh.dim() == 3, "Mesh is not 3D. Found dimension %d\n",
                          mesh.dim());
     const auto &coords = mesh.coords();
     const auto &tet2nodes = mesh.ask_verts_of(o::REGION);

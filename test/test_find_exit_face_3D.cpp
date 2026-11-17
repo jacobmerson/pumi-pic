@@ -1,3 +1,4 @@
+#include <ppAssert.h>
 #include "pumipic_adjacency.hpp"
 #include "pumipic_adjacency.tpp"
 #include "pumipic_kktypes.hpp"
@@ -30,7 +31,7 @@ typedef ps::ParticleStructure<Particle> PS;
 typedef Kokkos::DefaultExecutionSpace ExeSpace;
 
 bool is_inside3D(o::Mesh &mesh, o::LO elem_id, const o::Vector<3> point) {
-  OMEGA_H_CHECK_PRINTF(mesh.dim() == 3, "Mesh is not 3D. Found dimension %d\n",
+  PS_ALWAYS_ASSERT_PRINTF(mesh.dim() == 3, "Mesh is not 3D. Found dimension %d\n",
                        mesh.dim());
   const auto &coords = mesh.coords();
   const auto &tet2nodes = mesh.ask_verts_of(o::REGION);
@@ -171,7 +172,7 @@ bool test_3D_intersection(const std::string mesh_fname, p::Library *lib, bool wi
     bool found = p::search_mesh(*p_mesh, ptcls, particle_init_position,
         particle_final_position, pid_d, elem_ids, false, xface_id, inter_points, 100);
     auto check_destination = PS_LAMBDA(const int, const int pid, const bool mask) {
-      if (mask) OMEGA_H_CHECK(elem_ids[pid] == -1);
+      if (mask) PS_ALWAYS_ASSERT(elem_ids[pid] == -1);
     };
     p::parallel_for(ptcls, check_destination, "check_destination_without_outputs");
     delete ptcls;
