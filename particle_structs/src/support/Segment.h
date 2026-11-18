@@ -46,6 +46,10 @@ namespace pumipic {
     Segment(SliceType s) : is_view(false), slice(s) {}
     PP_INLINE bool isAllocated() const { return size()!=0; }
     PP_INLINE std::size_t size() const { return is_view?view.extent(0):slice.size(); }
+    // Host-side borrowing preserves caller-selected fields without copying data.
+    bool uses_view() const { return is_view; }
+    ViewType native_view() const { return view; }
+    SliceType native_slice() const { return slice; }
     template <typename U, std::size_t N>
     using checkRank = typename std::enable_if<std::rank<Type>::value == N &&
                                               std::is_same<Type, U>::value,

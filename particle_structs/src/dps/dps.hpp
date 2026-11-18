@@ -64,6 +64,9 @@ namespace pumipic {
     template <std::size_t N>
     Slice<N> get() { return Slice<N>(Cabana::slice<N, AoSoA_t>(*aosoa_, "get<>()")); }
 
+    template <std::size_t N>
+    auto native_member() { return Cabana::slice<N>(*aosoa_, "native_member"); }
+
     void migrate(kkLidView new_element, kkLidView new_process,
                  Distributor<MemSpace> dist = Distributor<MemSpace>(),
                  kkLidView new_particle_elements = kkLidView(),

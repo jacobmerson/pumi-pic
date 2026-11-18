@@ -90,6 +90,14 @@ namespace pumipic {
       return Slice<N>(*view);
     }
 
+  protected:
+    template <std::size_t N>
+    MTV<N> native_view_member() {
+      if (num_ptcls == 0) return MTV<N>();
+      return *static_cast<MTV<N>*>(ptcl_data[N]);
+    }
+  public:
+
 
     virtual void rebuild(kkLidView new_element, kkLidView new_particle_elements = kkLidView(),
                          MTVs new_particle_info = NULL) = 0;

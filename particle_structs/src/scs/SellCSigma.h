@@ -37,6 +37,9 @@ class SellCSigma : public ParticleStructure<DataTypes, MemSpace> {
   using typename ParticleStructure<DataTypes, MemSpace>::kkGidHostMirror;
   using typename ParticleStructure<DataTypes, MemSpace>::MTVs;
 
+  template<std::size_t N>
+  auto native_member() { return this->template native_view_member<N>(); }
+
 #ifdef PP_USE_GPU
   template <std::size_t N>
   using Slice = typename ParticleStructure<DataTypes, MemSpace>::template Slice<N>;

@@ -2,6 +2,20 @@
 
 #include <particle_structs.hpp>
 namespace pumipic {
+  // Resolve the representation before obtaining fields and building kernels.
+  template<class DataTypes,class MemSpace,class Function>
+  decltype(auto) with_backend(ParticleStructure<DataTypes,MemSpace>* particles,
+      Function&& function) {
+    if(auto* backend=dynamic_cast<SellCSigma<DataTypes,MemSpace>*>(particles))return function(*backend);
+    if(auto* backend=dynamic_cast<CSR<DataTypes,MemSpace>*>(particles))return function(*backend);
+#ifdef PP_ENABLE_CAB
+    if(auto* backend=dynamic_cast<CabM<DataTypes,MemSpace>*>(particles))return function(*backend);
+    if(auto* backend=dynamic_cast<DPS<DataTypes,MemSpace>*>(particles))return function(*backend);
+#endif
+    printError("Particle structure does not support native backend dispatch\n");
+    throw 1;
+  }
+
   template <typename FunctionType, typename DataTypes, typename MemSpace>
   void parallel_for(ParticleStructure<DataTypes, MemSpace>* ps, FunctionType& fn,
                     std::string s) {

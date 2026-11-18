@@ -14,6 +14,27 @@ using PS=p::ParticleStructure<Particle>;
 static_assert(!std::is_assignable<decltype(std::declval<p::ReadOnlySearchField<p::SearchInteger<Particle>>>()(0)),int>::value,
     "Tracer results must remain read-only");
 
+template<class Backend>
+void label_native_members(Backend& backend) {
+  constexpr int first=p::SearchStorage<Particle>::first;
+  const auto ids=backend.template native_member<2>();
+  const auto elements=backend.template native_member<first>();
+  const auto next=backend.template native_member<first+1>();
+  const auto faces=backend.template native_member<first+2>();
+  const auto exits=backend.template native_member<first+3>();
+  const auto done=backend.template native_member<first+4>();
+  const auto points=backend.template native_member<first+5>();
+  const auto crossings=backend.template native_member<first+6>();
+  auto label=PS_LAMBDA(int,int pid,bool mask){
+    if(!mask)return;
+    const int id=ids(pid);
+    elements(pid)=id%3;next(pid)=id+100;faces(pid)=id+200;
+    exits(pid)=id+300;done(pid)=id%2;
+    for(int d=0;d<3;++d){points(pid,d)=8.0*id+d;crossings(pid,d)=-8.0*id-d;}
+  };
+  backend.parallel_for(label,"label_all_native_search_members");
+}
+
 o::HostRead<o::GO> validate(PS* particles) {
   const p::SearchStorage<Particle> state(particles);
   const auto ids=particles->get<2>();
@@ -76,15 +97,18 @@ int main(int argc,char** argv) {
   auto contained=PS_LAMBDA(int e,int pid,bool mask){if(mask)PS_ALWAYS_ASSERT(elements(pid)==e&&faces(pid)==-1);};
   p::parallel_for(particles.get(),contained,"verify_contained_member_search");
 
-  auto state=p::SearchStorage<Particle>(particles.get());
-  auto label=PS_LAMBDA(int,int pid,bool mask){
-    if(!mask)return;
-    const int id=ids(pid);
-    state.element(pid)=id%3;state.next(pid)=id+100;state.face(pid)=id+200;
-    state.last_exit(pid)=id+300;state.done(pid)=id%2;
-    for(int d=0;d<3;++d){state.point(pid,d)=8.0*id+d;state.crossing(pid,d)=-8.0*id-d;}
+  // A view-backed input Segment remains supported with Cabana particle members.
+  typename decltype(origin)::ViewType external_values("external_origins",particles->capacity());
+  decltype(origin) external_origin(external_values);
+  auto copy_origin=PS_LAMBDA(int,int pid,bool mask){
+    if(mask)for(int d=0;d<3;++d)external_origin(pid,d)=origin(pid,d);
   };
-  p::parallel_for(particles.get(),label,"label_all_search_members");
+  p::parallel_for(particles.get(),copy_origin,"prepare_mixed_storage_search");
+  PS_ALWAYS_ASSERT(p::search_mesh(mesh,particles.get(),external_origin,target,ids,elements,true,faces,points,100,0));
+  p::parallel_for(particles.get(),contained,"verify_mixed_storage_search");
+
+  auto state=p::SearchStorage<Particle>(particles.get());
+  p::with_backend(particles.get(),[](auto& backend){label_native_members(backend);});
   // Temporary routing buffers belong to the existing rebuild/migration
   // protocol. Authoritative search fields stay in the particle structure.
   PS::kkLidView parent("rebuild_route",particles->capacity());

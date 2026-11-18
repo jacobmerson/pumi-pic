@@ -16,6 +16,7 @@
 #include "pumipic_kktypes.hpp"
 #include "pumipic_profiling.hpp"
 #include "pumipic_adjacency.hpp"
+#include "pumipic_native_search_storage.hpp"
 
 namespace o = Omega_h;
 namespace ps = particle_structs;
@@ -269,13 +270,13 @@ namespace pumipic {
     }
   };
 
-  template <int Dim, class ParticleType, typename Origin, typename SegmentInt, typename Target>
-  o::LO check_initial_parents_dim(o::Mesh mesh, ParticleStructure<ParticleType>* ptcls,
+  template <int Dim, class Backend, typename Origin, typename SegmentInt, typename Target, typename Integer>
+  o::LO check_initial_parents_dim(o::Mesh mesh, Backend* ptcls,
                               Origin x_ps_orig, Target x_ps_tgt, SegmentInt pids,
-                              SearchInteger<ParticleType> elem_ids, SearchInteger<ParticleType> ptcl_done,
+                              Integer elem_ids, Integer ptcl_done,
                               o::Reals elmArea, const o::Real& tol, bool debug = false,
                               o::Reals search_maps = {},
-                              SearchInteger<ParticleType> initialized_next = {}) {
+                              Integer initialized_next = {}) {
     const InitialParentSearch<Dim> check(mesh,elmArea,search_maps);
     int rank;MPI_Comm_rank(mesh.comm()->get_impl(),&rank);
     o::Write<o::LO> numNotInElem(1,0,"search_numNotInElem");
@@ -288,7 +289,7 @@ namespace pumipic {
       }
       if(initialized_next.size())initialized_next(pid)=elem_ids(pid);
     };
-    parallel_for(ptcls,checkParent,"search_checkParent");
+    detail::search_parallel_for(ptcls,checkParent,"search_checkParent");
     o::HostRead<o::LO> count(numNotInElem);
     if(count[0]>0)printError("[WARNING] Rank %d: %d particles are not located in their starting elements and could not be recovered. Deleting them...\n",rank,count[0]);
     return count[0];
@@ -647,12 +648,12 @@ namespace pumipic {
     }
   };
 
-  template <int Dim, class ParticleType, typename Origin, typename Target,
+  template <int Dim, class Backend, typename Origin, typename Target, typename Integer, typename Point,
       typename Advance = NoSearchAdvance>
-  void find_exit_face_dim(o::Mesh mesh, ParticleStructure<ParticleType>* ptcls,
+  void find_exit_face_dim(o::Mesh mesh, Backend* ptcls,
                       Origin x_ps_orig, Target x_ps_tgt,
-                      SearchInteger<ParticleType> elem_ids,SearchInteger<ParticleType> ptcl_done,
-                      SearchInteger<ParticleType> lastExit,SearchPoint<ParticleType> xPoints,const o::Real& tol,
+                      Integer elem_ids,Integer ptcl_done,
+                      Integer lastExit,Point xPoints,const o::Real& tol,
                       SearchGeometryOptions options = {},o::Reals search_maps = {},
                       Advance advance = {}) {
     const SearchExitGeometry<Dim> geometry(mesh,tol,options,search_maps);
@@ -664,7 +665,7 @@ namespace pumipic {
       if(event.write_point)for(int d=0;d<Dim;++d)xPoints(pid,d)=event.point[d];
       if(event.advance)advance(pid);
     };
-    parallel_for(ptcls,findExitFace,Dim==2?"search_findExitFace_intersect_2d":"search_findExitFace_intersect_3d");
+    detail::search_parallel_for(ptcls,findExitFace,Dim==2?"search_findExitFace_intersect_2d":"search_findExitFace_intersect_3d");
   }
 
   template <class ParticleType, typename Origin, typename Target>
@@ -681,10 +682,10 @@ namespace pumipic {
     }
   }
 
-  template <class ParticleType>
-  void find_next_element(o::Mesh& mesh, ParticleStructure<ParticleType>* ptcls,
-                         SearchInteger<ParticleType> elem_ids, SearchInteger<ParticleType> next_element, SearchInteger<ParticleType> ptcl_done,
-                         SearchInteger<ParticleType> lastExit) {
+  template <class Backend, typename Integer>
+  void find_next_element(o::Mesh& mesh, Backend* ptcls,
+                         Integer elem_ids, Integer next_element, Integer ptcl_done,
+                         Integer lastExit) {
     int dim = mesh.dim();
     const auto faces2elms = mesh.ask_up(dim-1, dim);
     auto e2f_vals = faces2elms.ab2b; // CSR value array
@@ -714,7 +715,7 @@ namespace pumipic {
         }
       }
     };
-    parallel_for(ptcls, setNextElm, "pumipic_setNextElm");
+    detail::search_parallel_for(ptcls, setNextElm, "pumipic_setNextElm");
   }
 
   template <typename Array>
@@ -763,30 +764,41 @@ namespace pumipic {
   * @param given_tol Tolerance for intersection. If not positive, it is computed from the minimum element area
   * @return True if all particles are found at destination or left domain
   */
-  template <int Dim, class ParticleType, typename Origin, typename SegmentInt, typename Func, typename Target>
-  bool trace_particle_through_mesh_dim(o::Mesh& mesh, ParticleStructure<ParticleType>* ptcls,
+  // A named host callback context also keeps CUDA extended-lambda enclosing
+  // template arguments independent of function-local lambda types.
+  template<class ParticleType,class Func,class Origin,class Target>
+  struct SearchBatchCallback {
+    o::Mesh& mesh;
+    ParticleStructure<ParticleType>* particles;
+    Func& function;
+    SearchInteger<ParticleType>& elements;
+    SearchInteger<ParticleType>& next;
+    SearchInteger<ParticleType>& faces;
+    SearchInteger<ParticleType>& exits;
+    SearchPoint<ParticleType>& crossing;
+    SearchInteger<ParticleType>& done;
+    Origin origin;
+    Target target;
+    void operator()(){function(mesh,particles,elements,next,faces,exits,crossing,done,origin,target);}
+  };
+
+  template <int Dim, class Backend, typename Origin, typename SegmentInt, typename Func, typename Target, typename Integer, typename Point, typename Storage, typename Invoke>
+  bool trace_particle_through_mesh_native_dim(o::Mesh& mesh, Backend* ptcls,
                    Origin x_ps_orig, Target x_ps_tgt, SegmentInt pids,
-                   SearchInteger<ParticleType>& elem_ids,
-                   SearchInteger<ParticleType>& next_element,
+                   Integer& elem_ids,
+                   Integer& next_element,
                    bool requireIntersection,
-                   SearchInteger<ParticleType>& inter_faces,
-                   SearchPoint<ParticleType>& inter_points,
-                   SearchInteger<ParticleType>& lastExit,
+                   Integer& inter_faces,
+                   Point& inter_points,
+                   Integer& lastExit,
                    int looplimit,
                    bool debug,
                    Func& func,
                    o::Reals& elmArea,
-                   SearchInteger<ParticleType>& ptcl_done,
-                   std::optional<o::Real> given_tol = std::nullopt,
-                   o::Reals search_maps = {}) {
-    static_assert(
-        std::is_invocable_r_v<
-            void, Func, o::Mesh &, ParticleStructure<ParticleType> *,
-            SearchInteger<ParticleType> &, SearchInteger<ParticleType> &, SearchInteger<ParticleType> &, SearchInteger<ParticleType> &,
-            SearchPoint<ParticleType> &, SearchInteger<ParticleType> &,
-            Origin, Target>,
-        "Functional must accept <mesh> <ps> <elem_ids> <next_element> <inter_faces> <lastExit> <inter_points> <ptcl_done> <x_ps_orig> <x_ps_tgt>\n");
-
+                   Integer& ptcl_done,
+                   std::optional<o::Real> given_tol,
+                   o::Reals search_maps, const Storage& storage,
+                   bool initialize_parents, bool initialize_done, Invoke& invoke) {
     //Initialize timer
     const auto btime = pumipic_prebarrier(mesh.comm()->get_impl());
     Kokkos::Profiling::pushRegion("pumipic_search_mesh");
@@ -796,7 +808,6 @@ namespace pumipic {
     const auto psCapacity = ptcls->capacity();
     if (!search_maps.size()) search_maps = compute_search_maps_dim<Dim>(mesh);
 
-    const SearchStorage<ParticleType> storage(ptcls);
     if (!lastExit.isAllocated()) lastExit=storage.last_exit;
 
     o::Real tol = 0;
@@ -811,10 +822,8 @@ namespace pumipic {
     
     constexpr int dim = Dim;
     OMEGA_H_CHECK(mesh.dim() == 2 || mesh.dim() == 3);
-    const bool initialize_parents = !elem_ids.isAllocated();
     if (initialize_parents)
       elem_ids = storage.element;
-    const bool initialize_done = !ptcl_done.isAllocated();
     if (initialize_done) ptcl_done=storage.done;
     if (!next_element.isAllocated()) next_element=storage.next;
     auto initialize = PS_LAMBDA(const int parent, const int pid, const bool mask) {
@@ -826,7 +835,7 @@ namespace pumipic {
       // A new segment may go back through the previous trace's last exit.
       lastExit(pid) = -1;
     };
-    parallel_for(ptcls, initialize, "search_initialize");
+    detail::search_parallel_for(ptcls, initialize, "search_initialize");
 
     if (requireIntersection) {
       if (!inter_points.isAllocated()) inter_points=storage.point;
@@ -836,19 +845,19 @@ namespace pumipic {
         for(int d=0;d<dim;++d) inter_points(pid,d)=0;
         inter_faces(pid)=-1;
       };
-      parallel_for(ptcls,initializeIntersection,"search_initializeIntersection");
+      detail::search_parallel_for(ptcls,initializeIntersection,"search_initializeIntersection");
     }
     const auto geometry=search_geometry_options(func);
     // Custom callbacks still receive crossing coordinates with public output
     // disabled. That workspace is also a particle member.
-    auto crossing_points = geometry.points == SearchPointOutput::none ? SearchPoint<ParticleType>{} :
+    auto crossing_points = geometry.points == SearchPointOutput::none ? Point{} :
         (requireIntersection || geometry.points == SearchPointOutput::boundary ? inter_points : storage.crossing);
 
     if(!requireIntersection && geometry.points==SearchPointOutput::all) {
       auto reset_crossing=PS_LAMBDA(int,int pid,bool mask){
         if(mask)for(int d=0;d<dim;++d)crossing_points(pid,d)=0;
       };
-      parallel_for(ptcls,reset_crossing,"search_initialize_crossing_member");
+      detail::search_parallel_for(ptcls,reset_crossing,"search_initialize_crossing_member");
     }
 
     // Every motion search follows the physical segment from its starting parent.
@@ -859,7 +868,7 @@ namespace pumipic {
 
     bool found = false;
     int loops = 0;
-    const NativeSearchAdvance<Dim,SearchInteger<ParticleType>> native_advance{mesh.ask_up(Dim-1,Dim),
+    const NativeSearchAdvance<Dim,Integer> native_advance{mesh.ask_up(Dim-1,Dim),
         elem_ids,next_element,inter_faces,lastExit,ptcl_done,geometry,true};
 
     //Iteratively find the next element until parent element is reached for each particle
@@ -871,14 +880,13 @@ namespace pumipic {
         find_exit_face_dim<Dim>(mesh, ptcls, x_ps_orig, x_ps_tgt, elem_ids, ptcl_done,
             lastExit,crossing_points,tol,geometry,search_maps);
         find_next_element(mesh, ptcls, elem_ids, next_element, ptcl_done, lastExit);
-        func(mesh, ptcls, elem_ids, next_element, inter_faces, lastExit, crossing_points,
-            ptcl_done, x_ps_orig, x_ps_tgt);
+        invoke();
       }
 
       //Check if all particles are found
       found = true;
       auto completion=ptcl_done;
-      found=parallel_count_if(ptcls,OMEGA_H_LAMBDA(int pid){return !completion(pid);},
+      found=detail::search_count_if(ptcls,OMEGA_H_LAMBDA(int pid){return !completion(pid);},
           "search_unfinished_particles")==0;
       ++loops;
 
@@ -899,7 +907,7 @@ namespace pumipic {
             Kokkos::atomic_add(&(numNotFound[0]), 1);
           }
         };
-        ps::parallel_for(ptcls, ptclsNotFound, "ptclsNotFound");
+        detail::search_parallel_for(ptcls, ptclsNotFound, "ptclsNotFound");
         Omega_h::HostWrite<o::LO> numNotFound_h(numNotFound);
         printError( "ERROR:Rank %d: loop limit %d exceeded. %d particles were "
                 "not found.\n", rank, looplimit, numNotFound_h[0]);
@@ -913,6 +921,80 @@ namespace pumipic {
     PrintAdditionalTimeInfo(buffer, 1);
     Kokkos::Profiling::popRegion();
     return found;
+  }
+
+  template <int Dim, class ParticleType, typename Origin, typename SegmentInt, typename Func, typename Target>
+  bool trace_particle_through_mesh_dim(o::Mesh& mesh, ParticleStructure<ParticleType>* ptcls,
+                   Origin x_ps_orig, Target x_ps_tgt, SegmentInt pids,
+                   SearchInteger<ParticleType>& elem_ids,
+                   SearchInteger<ParticleType>& next_element,
+                   bool requireIntersection,
+                   SearchInteger<ParticleType>& inter_faces,
+                   SearchPoint<ParticleType>& inter_points,
+                   SearchInteger<ParticleType>& lastExit,
+                   int looplimit,
+                   bool debug,
+                   Func& func,
+                   o::Reals& elmArea,
+                   SearchInteger<ParticleType>& ptcl_done,
+                   std::optional<o::Real> given_tol = std::nullopt,
+                   o::Reals search_maps = {}) {
+    static_assert(std::is_invocable_r_v<void,Func,o::Mesh&,ParticleStructure<ParticleType>*,
+        SearchInteger<ParticleType>&,SearchInteger<ParticleType>&,
+        SearchInteger<ParticleType>&,SearchInteger<ParticleType>&,
+        SearchPoint<ParticleType>&,SearchInteger<ParticleType>&,Origin,Target>,
+        "Search callback must accept the existing batch field arguments");
+    const SearchStorage<ParticleType> storage(ptcls);
+    const bool initialize_parents=!elem_ids.isAllocated();
+    const bool initialize_done=!ptcl_done.isAllocated();
+    if(initialize_parents)elem_ids=storage.element;
+    if(initialize_done)ptcl_done=storage.done;
+    if(!next_element.isAllocated())next_element=storage.next;
+    if(!lastExit.isAllocated())lastExit=storage.last_exit;
+    if(requireIntersection){
+      if(!inter_faces.isAllocated())inter_faces=storage.face;
+      if(!inter_points.isAllocated())inter_points=storage.point;
+    }
+    const auto options=search_geometry_options(func);
+    auto crossing=options.points==SearchPointOutput::none?SearchPoint<ParticleType>{}:
+        (requireIntersection||options.points==SearchPointOutput::boundary?inter_points:storage.crossing);
+    // Preserve existing batch callbacks and their argument types. Their kernels
+    // may continue using generic handles; the tracing kernels use native fields.
+    SearchBatchCallback<ParticleType,Func,Origin,Target> invoke{mesh,ptcls,func,
+        elem_ids,next_element,inter_faces,lastExit,crossing,ptcl_done,x_ps_orig,x_ps_tgt};
+    return with_backend(ptcls,[&](auto& backend){
+      using Backend=std::decay_t<decltype(backend)>;
+      constexpr bool cabana=detail::CabanaSearchBackend<Backend>::value;
+      // A caller may supply a view-backed Segment even for Cabana particles.
+      // Preserve that supported mixed-storage case through the generic engine.
+      if(!(detail::native_search_compatible<cabana>(x_ps_orig)&&
+          detail::native_search_compatible<cabana>(x_ps_tgt)&&
+          detail::native_search_compatible<cabana>(pids)&&
+          detail::native_search_compatible<cabana>(elem_ids)&&
+          detail::native_search_compatible<cabana>(next_element)&&
+          detail::native_search_compatible<cabana>(inter_faces)&&
+          detail::native_search_compatible<cabana>(inter_points)&&
+          detail::native_search_compatible<cabana>(lastExit)&&
+          detail::native_search_compatible<cabana>(ptcl_done)))
+        return trace_particle_through_mesh_native_dim<Dim>(mesh,ptcls,x_ps_orig,x_ps_tgt,pids,
+            elem_ids,next_element,requireIntersection,inter_faces,inter_points,lastExit,
+            looplimit,debug,func,elmArea,ptcl_done,given_tol,search_maps,storage,
+            initialize_parents,initialize_done,invoke);
+      auto origin=detail::native_search_field<cabana>(x_ps_orig);
+      auto target=detail::native_search_field<cabana>(x_ps_tgt);
+      auto ids=detail::native_search_field<cabana>(pids);
+      auto elements=detail::native_search_field<cabana>(elem_ids);
+      auto next=detail::native_search_field<cabana>(next_element);
+      auto faces=detail::native_search_field<cabana>(inter_faces);
+      auto points=detail::native_search_field<cabana>(inter_points);
+      auto exits=detail::native_search_field<cabana>(lastExit);
+      auto done=detail::native_search_field<cabana>(ptcl_done);
+      const detail::NativeSearchStorage<Backend> native_storage(backend);
+      return trace_particle_through_mesh_native_dim<Dim>(mesh,&backend,origin,target,ids,
+          elements,next,requireIntersection,faces,points,exits,looplimit,debug,func,
+          elmArea,done,given_tol,search_maps,native_storage,initialize_parents,
+          initialize_done,invoke);
+    });
   }
 
   template <class ParticleType, typename Origin, typename SegmentInt, typename Func, typename Target>

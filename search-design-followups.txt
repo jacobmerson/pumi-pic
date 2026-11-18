@@ -156,3 +156,43 @@ Phase I storage implementation (separate from the entity-walk phase)
 - Native backend/migration checks: 24/24 each on CPU and CUDA. Preserved output
   contracts match 80/80 records on each platform against original binaries.
   Reports and full logs: build/phase-I-validation and build/phase-I-contract.
+
+Long-term ownership of tracing fields
+- The particle structure should provision required tracing fields itself and
+  provide named/typed access to them. Users should declare application fields
+  only; they must not ensure that tracing fields exist at particular tuple
+  indices. SearchMembers and its suffix layout are temporary implementation
+  details, not the desired application responsibility.
+- Keep this ownership redesign separate from the current native-access
+  performance investigation and the deferred Phase III functor discussion.
+
+Native access performance follow-up
+- Dispatch the particle backend on the host before constructing tracing
+  kernels. Concrete backends provide native_member<N>(); kernels borrow one
+  view or Cabana slice, without Segment's per-access representation selection.
+- Public search calls and existing batch callback signatures are preserved.
+  Callback kernels can still use generic handles. Caller-selected Segment
+  bindings are borrowed, not replaced with assumed member indices; mixed
+  view/Cabana Segment inputs retain the generic execution path.
+- Fields remain in particle members. No schema expansion, particle-data copies,
+  numerical predicate changes, or tolerance changes accompany this optimization.
+- The native path recovers much of the CPU regression but does not yet meet the
+  performance target: paired million-particle DPS cases remain about 27-47%
+  slower in 2D and 7-43% slower in 3D than pre-storage search. These are search
+  timings, not rebuild/migration timings. GPU performance is close to the
+  committed Phase I version; variable GPU baselines preclude broad speedup claims.
+- Remaining CPU cost is substantially in repeated member initialization and
+  completion scans. Merely expanding the particle record with old external
+  search fields does not reproduce that cost; forcing geometry inlining does
+  not fix it. Investigate native iteration for reductions and combining passes
+  before changing tracing predicates or proceeding to Phase II.
+- Full raw comparisons, profiler output, and validation reports are retained
+  under build/phase-I-perf. Do not interpret this partial recovery as a passed
+  performance gate.
+- Native-access validation: CPU 67/67, CUDA 66/67 excluding the standalone
+  known near-edge reproducer. The CUDA adjacency failure and standalone
+  reproducer have diagnostics identical to the original binaries. All 39
+  backend storage/parity/oracle/contract checks pass on each platform; output
+  probes match all 80 records on each platform. All 96 initial native-path
+  benchmark runs and 48 million-particle native-path repeats pass validation.
+  A CPU syntax check without Cabana also passes. No test expectation is relaxed.
