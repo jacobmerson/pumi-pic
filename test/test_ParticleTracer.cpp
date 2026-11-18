@@ -1,3 +1,4 @@
+#include "search_member_readback.hpp"
 #include <ppAssert.h>
 //
 // Created by Fuad Hasan on 2/26/25.
@@ -29,7 +30,7 @@ namespace o = Omega_h;
 namespace p = pumipic;
 namespace ps = particle_structs;
 
-typedef MemberTypes<Vector3d, Vector3d, int> Particle;
+typedef pumipic::SearchMembers<MemberTypes<Vector3d, Vector3d, int>> Particle;
 typedef ps::ParticleStructure<Particle> PS;
 typedef Kokkos::DefaultExecutionSpace ExeSpace;
 
@@ -213,8 +214,8 @@ int main(int argc, char* argv[]){
                          elem_ids.size(), ptcls->capacity());
     PS_ALWAYS_ASSERT_PRINTF(interFaces.size() == ptcls->capacity(), "interFaces size %d != ptcls capacity %d\n",
                          interFaces.size(), ptcls->capacity());
-    PS_ALWAYS_ASSERT_PRINTF(interPoints.size() == 3*ptcls->capacity(), "interPoints size %d != 3 x ptcls capacity %d\n",
-                         interPoints.size(), 3*ptcls->capacity());
+    PS_ALWAYS_ASSERT_PRINTF(interPoints.size() == ptcls->capacity(), "interPoints tuples %zu != capacity %d\n",
+                         interPoints.size(), ptcls->capacity());
 
     Omega_h::Few<Omega_h::LO, 5> expected_elem_ids = {0, 0, 3, -1, -1};
     Omega_h::Few<Omega_h::LO, 5> expected_interFaces = {-1, -1, -1, 1, 0};
@@ -224,23 +225,23 @@ int main(int argc, char* argv[]){
     auto check_search_results = PS_LAMBDA(const auto e, const auto pid, const auto mask) {
         if (mask > 0) {
             printf("\tPid %d: elem_id (%2d, %2d), interFace (%2d, %2d), interPoint ([% .10f, % .10f, % .10f],[% .10f, % .10f, % .10f])\n",
-                   pid, elem_ids[pid], expected_elem_ids[pid], interFaces[pid], expected_interFaces[pid],
-                   interPoints[3*pid], interPoints[3*pid+1], interPoints[3*pid+2],
+                   pid, elem_ids(pid), expected_elem_ids[pid], interFaces(pid), expected_interFaces[pid],
+                   interPoints(pid,0), interPoints(pid,1), interPoints(pid,2),
                    expected_interPoints[pid][0], expected_interPoints[pid][1], expected_interPoints[pid][2]);
 
-            PS_ALWAYS_ASSERT_PRINTF(elem_ids[pid] == expected_elem_ids[pid], "Particle %d: Expected elem_id %d != found elem_id %d\n",
-                                 pid, expected_elem_ids[pid], elem_ids[pid]);
-            PS_ALWAYS_ASSERT_PRINTF(interFaces[pid] == expected_interFaces[pid], "Particle %d: Expected interFace %d != found interFace %d\n",
-                                 pid, expected_interFaces[pid], interFaces[pid]);
-            PS_ALWAYS_ASSERT_PRINTF(is_close_d(interPoints[3*pid], expected_interPoints[pid][0]),
+            PS_ALWAYS_ASSERT_PRINTF(elem_ids(pid) == expected_elem_ids[pid], "Particle %d: Expected elem_id %d != found elem_id %d\n",
+                                 pid, expected_elem_ids[pid], elem_ids(pid));
+            PS_ALWAYS_ASSERT_PRINTF(interFaces(pid) == expected_interFaces[pid], "Particle %d: Expected interFace %d != found interFace %d\n",
+                                 pid, expected_interFaces[pid], interFaces(pid));
+            PS_ALWAYS_ASSERT_PRINTF(is_close_d(interPoints(pid,0), expected_interPoints[pid][0]),
                                  "Particle %d: Expected interPoint x %f != found interPoint x %f\n",
-                                 pid, expected_interPoints[pid][0], interPoints[3*pid]);
-            PS_ALWAYS_ASSERT_PRINTF(is_close_d(interPoints[3*pid+1], expected_interPoints[pid][1]),
+                                 pid, expected_interPoints[pid][0], interPoints(pid,0));
+            PS_ALWAYS_ASSERT_PRINTF(is_close_d(interPoints(pid,1), expected_interPoints[pid][1]),
                                  "Particle %d: Expected interPoint y %f != found interPoint y %f\n",
-                                 pid, expected_interPoints[pid][1], interPoints[3*pid+1]);
-            PS_ALWAYS_ASSERT_PRINTF(is_close_d(interPoints[3*pid+2], expected_interPoints[pid][2]),
+                                 pid, expected_interPoints[pid][1], interPoints(pid,1));
+            PS_ALWAYS_ASSERT_PRINTF(is_close_d(interPoints(pid,2), expected_interPoints[pid][2]),
                                  "Particle %d: Expected interPoint z %f != found interPoint z %f\n",
-                                 pid, expected_interPoints[pid][2], interPoints[3*pid+2]);
+                                 pid, expected_interPoints[pid][2], interPoints(pid,2));
         }
     };
     pumipic::parallel_for(ptcls, check_search_results, "check_search_results");
@@ -296,23 +297,23 @@ int main(int argc, char* argv[]){
     auto check_next_movement = PS_LAMBDA(const auto e, const auto pid, const auto mask) {
         if (mask > 0) {
             printf("\tPid %d: elem_id (%2d, %2d), interFace (%2d, %2d), interPoint ([% .10f, % .10f, % .10f],[% .10f, % .10f, % .10f])\n",
-                   pid, elem_ids[pid], expected_elem_ids[pid], interFaces[pid], expected_interFaces[pid],
-                   interPoints[3*pid], interPoints[3*pid+1], interPoints[3*pid+2],
+                   pid, elem_ids(pid), expected_elem_ids[pid], interFaces(pid), expected_interFaces[pid],
+                   interPoints(pid,0), interPoints(pid,1), interPoints(pid,2),
                    expected_interPoints[pid][0], expected_interPoints[pid][1], expected_interPoints[pid][2]);
 
-            PS_ALWAYS_ASSERT_PRINTF(elem_ids[pid] == expected_elem_ids[pid], "Particle %d: Expected elem_id %d != found elem_id %d\n",
-                                 pid, expected_elem_ids[pid], elem_ids[pid]);
-            PS_ALWAYS_ASSERT_PRINTF(interFaces[pid] == expected_interFaces[pid], "Particle %d: Expected interFace %d != found interFace %d\n",
-                                 pid, expected_interFaces[pid], interFaces[pid]);
-            PS_ALWAYS_ASSERT_PRINTF(is_close_d(interPoints[3*pid], expected_interPoints[pid][0]),
+            PS_ALWAYS_ASSERT_PRINTF(elem_ids(pid) == expected_elem_ids[pid], "Particle %d: Expected elem_id %d != found elem_id %d\n",
+                                 pid, expected_elem_ids[pid], elem_ids(pid));
+            PS_ALWAYS_ASSERT_PRINTF(interFaces(pid) == expected_interFaces[pid], "Particle %d: Expected interFace %d != found interFace %d\n",
+                                 pid, expected_interFaces[pid], interFaces(pid));
+            PS_ALWAYS_ASSERT_PRINTF(is_close_d(interPoints(pid,0), expected_interPoints[pid][0]),
                                  "Particle %d: Expected interPoint x %f != found interPoint x %f\n",
-                                 pid, expected_interPoints[pid][0], interPoints[3*pid]);
-            PS_ALWAYS_ASSERT_PRINTF(is_close_d(interPoints[3*pid+1], expected_interPoints[pid][1]),
+                                 pid, expected_interPoints[pid][0], interPoints(pid,0));
+            PS_ALWAYS_ASSERT_PRINTF(is_close_d(interPoints(pid,1), expected_interPoints[pid][1]),
                                  "Particle %d: Expected interPoint y %f != found interPoint y %f\n",
-                                 pid, expected_interPoints[pid][1], interPoints[3*pid+1]);
-            PS_ALWAYS_ASSERT_PRINTF(is_close_d(interPoints[3*pid+2], expected_interPoints[pid][2]),
+                                 pid, expected_interPoints[pid][1], interPoints(pid,1));
+            PS_ALWAYS_ASSERT_PRINTF(is_close_d(interPoints(pid,2), expected_interPoints[pid][2]),
                                  "Particle %d: Expected interPoint z %f != found interPoint z %f\n",
-                                 pid, expected_interPoints[pid][2], interPoints[3*pid+2]);
+                                 pid, expected_interPoints[pid][2], interPoints(pid,2));
         }
     };
     pumipic::parallel_for(ptcls, check_next_movement, "check_next_movement");

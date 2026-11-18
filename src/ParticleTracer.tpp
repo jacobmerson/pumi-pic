@@ -9,13 +9,15 @@
 #include <optional>
 #include "pumipic_ptcl_ops.hpp"
 
-template<typename ElementType>
-void set_write_to_zero(Omega_h::Write<ElementType> &write) {
-    auto set_zero = OMEGA_H_LAMBDA(int i) {
-        write[i] = 0;
-    };
-    Omega_h::parallel_for(write.size(), set_zero, "set_write_to_zero");
-}
+namespace pumipic { namespace detail {
+template<class Field>
+struct ResetSearchCompletion {
+    Field done;
+    OMEGA_H_DEVICE void operator()(int,int pid,bool mask) const {
+        if(mask)done(pid)=0;
+    }
+};
+}}
 
 template<typename ParticleType, typename Func>
 class ParticleTracer {
@@ -39,12 +41,18 @@ public:
        updatePtclPositions();
        if(migrate) {
           pumipic::migrate_lb_ptcls(picparts_, ptcls_, elem_ids_, 1.05);
+          refresh_workspace();
+          // Element numbers after migration are local to the receiving mesh.
+          auto elements=elem_ids_,next=next_elem_ids_;
+          auto reset_parent=PS_LAMBDA(int e,int pid,bool mask){if(mask)elements(pid)=next(pid)=e;};
+          pumipic::parallel_for(ptcls_,reset_parent,"tracer_migrated_parents");
        }
     }
 
     // Reuse mesh geometry and workspace without updating particle coordinates
     // or rebuilding/migrating the particle structure.
     bool trace(int looplimit = 0, bool debug = false) {
+        if(workspace_initialized_)refresh_workspace();
         if (!validate_internal_data_sizes()) {
             return false;
         }
@@ -71,6 +79,7 @@ public:
             return false;
         }
 
+        workspace_initialized_=true;
         return true;
     }
 
@@ -81,21 +90,22 @@ public:
     }
 
     [[nodiscard]]
-    Omega_h::LOs getElementIds() const { return elem_ids_; }
+    pumipic::ReadOnlySearchField<pumipic::SearchInteger<ParticleType>> getElementIds() const { return pumipic::ReadOnlySearchField<pumipic::SearchInteger<ParticleType>>(elem_ids_); }
 
     [[nodiscard]]
-    Omega_h::LOs getIntersectionFaces() const { return inter_faces_; }
+    pumipic::ReadOnlySearchField<pumipic::SearchInteger<ParticleType>> getIntersectionFaces() const { return pumipic::ReadOnlySearchField<pumipic::SearchInteger<ParticleType>>(inter_faces_); }
 
     [[nodiscard]]
-    Omega_h::Reals getIntersectionPoints() const { return inter_points_; }
+    pumipic::ReadOnlySearchField<pumipic::SearchPoint<ParticleType>> getIntersectionPoints() const { return pumipic::ReadOnlySearchField<pumipic::SearchPoint<ParticleType>>(inter_points_); }
 
     [[nodiscard]]
-    Omega_h::LOs GetLastExits() const { return last_exits_; }
+    pumipic::ReadOnlySearchField<pumipic::SearchInteger<ParticleType>> GetLastExits() const { return pumipic::ReadOnlySearchField<pumipic::SearchInteger<ParticleType>>(last_exits_); }
 
     void updatePtclPositions() {
         auto origin = ptcls_->template get<0>();
         auto dest = ptcls_->template get<1>();
-        auto updatePtclPos = PS_LAMBDA(const int &, const int &pid, const bool &) {
+        auto updatePtclPos = PS_LAMBDA(const int &, const int &pid, const bool &mask) {
+            if(!mask)return;
             origin(pid, 0) = dest(pid, 0);
             origin(pid, 1) = dest(pid, 1);
             origin(pid, 2) = dest(pid, 2);
@@ -109,6 +119,7 @@ public:
 
 private:
     bool func_set_ = false;
+    bool workspace_initialized_ = false;
     double tolerance_ = 1e-10;
 
     Omega_h::Mesh oh_mesh_;
@@ -116,44 +127,54 @@ private:
     pumipic::ParticleStructure<ParticleType> *ptcls_;
     Func &func_;
 
-    Omega_h::Write<Omega_h::LO> elem_ids_;
-    Omega_h::Write<Omega_h::LO> next_elem_ids_;
-    Omega_h::Write<Omega_h::LO> inter_faces_;
-    Omega_h::Write<Omega_h::Real> inter_points_;
-    Omega_h::Write<Omega_h::LO> last_exits_;
+    pumipic::SearchInteger<ParticleType> elem_ids_;
+    pumipic::SearchInteger<ParticleType> next_elem_ids_;
+    pumipic::SearchInteger<ParticleType> inter_faces_;
+    pumipic::SearchPoint<ParticleType> inter_points_;
+    pumipic::SearchInteger<ParticleType> last_exits_;
     Omega_h::Reals elmAreas_;
     Omega_h::Reals search_maps_;
-    Omega_h::Write<Omega_h::LO> ptcl_done_;
+    pumipic::SearchInteger<ParticleType> ptcl_done_;
 
 
     bool validate_internal_data_sizes() {
         int dim = oh_mesh_.dim();
 
-        if (elem_ids_.size() != next_elem_ids_.size() || elem_ids_.size() != inter_faces_.size() ||
-            elem_ids_.size() != inter_points_.size() / dim || elem_ids_.size() != last_exits_.size() ||
-            elem_ids_.size() != ptcl_done_.size()) {
+        if (int(elem_ids_.size()) != int(next_elem_ids_.size()) || int(elem_ids_.size()) != int(inter_faces_.size()) ||
+            int(elem_ids_.size()) != int(inter_points_.size()) || int(elem_ids_.size()) != int(last_exits_.size()) ||
+            int(elem_ids_.size()) != int(ptcl_done_.size())) {
             printf("[ERROR] ParticleTracer: internal data arrays are not of the appropriate size.\nSize of elem_ids: %d, "
                    "next_elem_ids: %d, inter_faces: %d, inter_points: %d last_exits: %d ptcl_done: %d\n",
-                   elem_ids_.size(), next_elem_ids_.size(), inter_faces_.size(), inter_points_.size(),
-                   last_exits_.size(),
-                   ptcl_done_.size());
+                   int(elem_ids_.size()), int(next_elem_ids_.size()), int(inter_faces_.size()), int(inter_points_.size()),
+                   int(last_exits_.size()),
+                   int(ptcl_done_.size()));
             return false;
         }
 
         // has to be either 0 or equal to the capacity of the particle structure
-        if ((elem_ids_.size() != 0) && (elem_ids_.size() != ptcls_->capacity())) {
+        if ((int(elem_ids_.size()) != 0) && (int(elem_ids_.size()) != ptcls_->capacity())) {
             printf("[ERROR] ParticleTracer: internal data arrays are not of appropriate size.\nSize of elem_ids has to"
                    " be equal to the capacity of the particle structure.\nSize of elem_ids: %d, capacity: %d\n",
-                   elem_ids_.size(), ptcls_->capacity());
+                   int(elem_ids_.size()), ptcls_->capacity());
             return false;
         }
 
         return true;
     }
 
-    void reset_particle_done() {
-        set_write_to_zero(ptcl_done_);
+    void refresh_workspace() {
+        const pumipic::SearchStorage<ParticleType> state(ptcls_);
+        elem_ids_=state.element;next_elem_ids_=state.next;
+        inter_faces_=state.face;inter_points_=state.point;
+        last_exits_=state.last_exit;ptcl_done_=state.done;
     }
+
+    void reset_particle_done() {
+        if(!ptcl_done_.isAllocated())return;
+        auto reset=pumipic::detail::ResetSearchCompletion<pumipic::SearchInteger<ParticleType>>{ptcl_done_};
+        pumipic::parallel_for(ptcls_,reset,"tracer_reset_completion");
+    }
+
 };
 
 #endif //PUMIPIC_PARTICLETRACER_H

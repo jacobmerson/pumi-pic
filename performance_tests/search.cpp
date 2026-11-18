@@ -1,3 +1,5 @@
+#include "../test/particle_backend.hpp"
+#include "../test/search_member_readback.hpp"
 #include <Omega_h_build.hpp>
 #include <Omega_h_for.hpp>
 #include <Omega_h_mesh.hpp>
@@ -11,13 +13,13 @@
 
 namespace o = Omega_h;
 namespace p = pumipic;
-using Particle = p::MemberTypes<p::Vector3d, p::Vector3d, int>;
+using Particle = pumipic::SearchMembers<p::MemberTypes<p::Vector3d, p::Vector3d, int>>;
 using PS = p::ParticleStructure<Particle>;
 using Exec = Kokkos::DefaultExecutionSpace;
 
 int main(int argc, char** argv) {
   o::Library library(&argc, &argv);
-  if (argc < 5 || argc > 8) {
+  if (argc < 5 || argc > 9) {
     std::fprintf(stderr, "Usage: %s <2|3> <particles> <repetitions> <no-output|segment> [nonconvex|contained] [general|legacy|cached]\n", argv[0]);
     return 1;
   }
@@ -28,12 +30,13 @@ int main(int argc, char** argv) {
   const bool segment = mode == "segment";
   bool nonconvex = false;
   bool contained = false;
-  std::string api = "general";
+  std::string api = "general",structure="dps";
   for (int i = 5; i < argc; ++i) {
     const std::string option = argv[i];
     if (option == "nonconvex") nonconvex = true;
     else if (option == "contained") contained = true;
     else if (option == "general" || option == "legacy" || option == "cached") api = option;
+    else if(p::testing::valid_backend(option))structure=option;
     else return 1;
   }
   if ((dim != 2 && dim != 3) || count <= 0 || repetitions <= 0 ||
@@ -73,7 +76,7 @@ int main(int argc, char** argv) {
     }
   });
   auto policy = p::TeamPolicyAuto(nelems, 32);
-  std::unique_ptr<PS> particles(new p::DPS<Particle>(policy, nelems, count, ppe, gids));
+  auto particles=p::testing::make_particles<Particle>(structure,policy,nelems,count,ppe,gids);
   auto origin = particles->get<0>();
   auto target = particles->get<1>();
   auto ids = particles->get<2>();
@@ -108,9 +111,9 @@ int main(int argc, char** argv) {
   p::parallel_for(particles.get(), initialize, "initialize_search_benchmark");
 
   std::vector<double> times;
-  o::Write<o::LO> parents, faces;
-  o::Write<o::Real> points;
-  o::Write<o::LO> next, exits, done;
+  p::SearchInteger<Particle> parents, faces;
+  p::SearchPoint<Particle> points;
+  p::SearchInteger<Particle> next, exits, done;
   o::Reals areas;
 #ifdef PUMIPIC_HAS_SEARCH_MAPS
   o::Reals search_maps;
@@ -128,12 +131,12 @@ int main(int argc, char** argv) {
     search_maps = p::compute_search_maps(mesh);
 #endif
     tolerance = p::compute_tolerance_from_area(areas);
-    parents = o::Write<o::LO>(particles->capacity(), -1);
-    next = o::Write<o::LO>(particles->capacity(), -1);
-    exits = o::Write<o::LO>(particles->capacity(), -1);
-    done = o::Write<o::LO>(particles->capacity(), 0);
-    faces = o::Write<o::LO>(particles->capacity(), -1);
-    points = o::Write<o::Real>(dim * particles->capacity(), 0);
+    parents = initialized_search_member<0>(particles.get(),-1);
+    next = initialized_search_member<1>(particles.get(),-1);
+    exits = initialized_search_member<3>(particles.get(),-1);
+    done = initialized_search_member<4>(particles.get(),0);
+    faces = initialized_search_member<2>(particles.get(),-1);
+    points = initialized_search_member<5>(particles.get(),0);
     Kokkos::fence();
     setup_ms = setup.seconds() * 1000;
   }
@@ -144,20 +147,18 @@ int main(int argc, char** argv) {
       // Replay the identical snapshot, restoring input parents outside timing.
       // Completion reset remains inside timing, as in ParticleTracer::search.
       auto restore = PS_LAMBDA(int e, int pid, bool mask) {
-        parents[pid] = next[pid] = mask ? e : -1;
+        parents(pid) = next(pid) = mask ? e : -1;
       };
       p::parallel_for(particles.get(), restore, "restore_benchmark_parents");
     } else {
-      parents = o::Write<o::LO>();
-      faces = o::Write<o::LO>();
-      points = o::Write<o::Real>();
+      parents={};faces={};points={};
     }
     Kokkos::fence();
     Kokkos::Timer timer;
     bool found;
-    if (api == "cached") {
-      o::parallel_for(done.size(), OMEGA_H_LAMBDA(int i) { done[i] = 0; },
-                       "reset_benchmark_completion");
+    if(api=="cached") {
+      auto reset=PS_LAMBDA(int,int pid,bool mask){if(mask)done(pid)=0;};
+      p::parallel_for(particles.get(),reset,"reset_benchmark_completion");
       found = p::trace_particle_through_mesh(mesh, particles.get(), origin,
           target, ids, parents, next, true, faces, points, exits, 200, false,
           handler, areas, done, tolerance
@@ -169,13 +170,13 @@ int main(int argc, char** argv) {
       found = p::search_mesh(mesh, particles.get(), origin, target, ids,
                             parents, segment, faces, points, 200);
     } else if (dim == 2) {
-      parents = o::Write<o::LO>(particles->capacity(), -1);
+      parents = initialized_search_member<0>(particles.get(),-1);
       found = p::search_mesh_2d(mesh, particles.get(), origin, target, ids, parents, 200);
     } else {
       // The original 3D API requires caller-allocated intersection buffers.
       // Include the same allocations in every revision's measured call.
-      points = o::Write<o::Real>(3 * particles->capacity(), 0);
-      faces = o::Write<o::LO>(particles->capacity(), -1);
+      points = initialized_search_member<5>(particles.get(),0);
+      faces = initialized_search_member<2>(particles.get(),-1);
       found = p::search_mesh_3d(mesh, particles.get(), origin, target, ids,
                                parents, points, faces, 200);
     }
@@ -189,13 +190,13 @@ int main(int argc, char** argv) {
     if (!mask) return;
     Kokkos::atomic_add(&active[0], 1);
     bool inside = false;
-    if (parents[pid] >= 0 && parents[pid] < nelems) {
+    if (parents(pid) >= 0 && parents(pid) < nelems) {
       if (dim == 2) {
-        const auto verts = o::gather_verts<3>(vertices, parents[pid]);
+        const auto verts = o::gather_verts<3>(vertices, parents(pid));
         inside = p::all_positive(o::barycentric_from_global<2, 2>(
             p::makeVector2(pid, target), o::gather_vectors<3, 2>(coords, verts)), 1e-8);
       } else {
-        const auto verts = o::gather_verts<4>(vertices, parents[pid]);
+        const auto verts = o::gather_verts<4>(vertices, parents(pid));
         inside = p::all_positive(o::barycentric_from_global<3, 3>(
             p::makeVector3(pid, target), o::gather_vectors<4, 3>(coords, verts)), 1e-8);
       }
@@ -214,7 +215,7 @@ int main(int argc, char** argv) {
       const auto located = p::search_mesh_2d_pt(exposed, vertices, coords, down,
           up, areas, p::makeVector2(pid, origin), p::makeVector2(pid, target),
           pid, initial_parent, loops, 200);
-      if (located < 0 || located != parents[pid]) Kokkos::atomic_add(&invalid[0], 1);
+      if (located < 0 || located != parents(pid)) Kokkos::atomic_add(&invalid[0], 1);
     };
     p::parallel_for(particles.get(), check_point, "validate_nonconvex_device_search");
   }

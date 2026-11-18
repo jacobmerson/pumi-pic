@@ -25,4 +25,21 @@ mpi_test(search_nonconvex_no_output 1 ./search_benchmark 2 1 1 no-output nonconv
 set_tests_properties(search_nonconvex_segment search_nonconvex_no_output
   PROPERTIES LABELS "search" TIMEOUT 120)
 
+set(search_contract_backends csr scs)
+if(ENABLE_CABANA)
+  list(APPEND search_contract_backends dps)
+endif()
+foreach(backend IN LISTS search_contract_backends)
+  foreach(dim 2 3)
+    foreach(api general legacy)
+      mpi_test(search_members_contract_${dim}d_${backend}_${api} 1 ./search_contract ${dim} ${api} --verify ${backend})
+      set_tests_properties(search_members_contract_${dim}d_${backend}_${api}
+        PROPERTIES LABELS "search;storage" TIMEOUT 180)
+    endforeach()
+  endforeach()
+  mpi_test(search_members_contract_3d_${backend}_overload 1 ./search_contract 3 overload --verify ${backend})
+  set_tests_properties(search_members_contract_3d_${backend}_overload
+    PROPERTIES LABELS "search;storage" TIMEOUT 180)
+endforeach()
+
 bob_end_subdir()

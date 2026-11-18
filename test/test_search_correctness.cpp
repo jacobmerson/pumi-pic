@@ -1,5 +1,7 @@
+#include "particle_backend.hpp"
 #include "search_reference.hpp"
 #include <ppAssert.h>
+#include "search_member_readback.hpp"
 #include <Omega_h_build.hpp>
 #include <pumipic_adjacency.hpp>
 #include <team_policy.hpp>
@@ -13,7 +15,7 @@
 
 namespace o = Omega_h;
 namespace p = pumipic;
-using Particle = p::MemberTypes<p::Vector3d,p::Vector3d,int>;
+using Particle = pumipic::SearchMembers<p::MemberTypes<p::Vector3d,p::Vector3d,int>>;
 using PS = p::ParticleStructure<Particle>;
 constexpr unsigned long long seed = 0x5ea2c2026ULL;
 
@@ -31,9 +33,9 @@ struct Transform {
 
 struct DelegatedRemoval {
   template <typename Origin,typename Target>
-  void operator()(o::Mesh& mesh,PS* particles,o::Write<o::LO>& elements,
-      o::Write<o::LO>& next,o::Write<o::LO>& faces,o::Write<o::LO>& exits,
-      o::Write<o::Real>& points,o::Write<o::LO>& done,Origin origin,Target target) const {
+  void operator()(o::Mesh& mesh,PS* particles,p::SearchInteger<Particle>& elements,
+      p::SearchInteger<Particle>& next,p::SearchInteger<Particle>& faces,p::SearchInteger<Particle>& exits,
+      p::SearchPoint<Particle>& points,p::SearchInteger<Particle>& done,Origin origin,Target target) const {
     p::RemoveParticleOnGeometricModelExit<Particle,Origin> remove(mesh,true);
     remove(mesh,particles,elements,next,faces,exits,points,done,origin,target);
   }
@@ -47,8 +49,8 @@ struct Result {
 
 template <typename Policy>
 Result trace(o::Mesh& mesh,PS* particles,Policy& policy,o::Reals areas,o::Reals maps) {
-  o::Write<o::LO> elements,next,faces,exits,done;
-  o::Write<o::Real> points;
+  p::SearchInteger<Particle> elements,next,faces,exits,done;
+  p::SearchPoint<Particle> points;
   const bool found=p::trace_particle_through_mesh(mesh,particles,particles->get<0>(),
       particles->get<1>(),particles->get<2>(),elements,next,true,faces,points,exits,
       50,false,policy,areas,done,1e-8
@@ -56,17 +58,17 @@ Result trace(o::Mesh& mesh,PS* particles,Policy& policy,o::Reals areas,o::Reals 
       ,maps
 #endif
       );
-  const o::HostRead<o::LO> he(elements),hf(faces),hd(done);
-  const o::HostRead<o::Real> hp(points);
+  const auto he=search_field_host(elements),hf=search_field_host(faces),hd=search_field_host(done);
+  const auto hp=search_field_host(points,mesh.dim());
   Result result{found,{},{},{},{}};
   for (int i=0;i<elements.size();++i) {
     result.elements.push_back(he[i]); result.faces.push_back(hf[i]); result.done.push_back(hd[i]);
   }
-  for (int i=0;i<points.size();++i) result.points.push_back(hp[i]);
+  for (int i=0;i<mesh.dim()*points.size();++i) result.points.push_back(hp[i]);
   return result;
 }
 
-int run(o::Library& library,int dim,bool stress) {
+int run(o::Library& library,int dim,bool stress,const std::string& structure) {
   std::vector<Transform> transforms = stress ? std::vector<Transform>{
       {"small",1e-4,0,1,0}, {"large",1e4,0,1,0},
       {"far",0.01,1e9,1,0.3}, {"sliver",1,0,1e-5,0.3},
@@ -131,7 +133,7 @@ int run(o::Library& library,int dim,bool stress) {
     PS::kkGidView gids("element_ids",mesh.nelems());
     o::parallel_for(mesh.nelems(),OMEGA_H_LAMBDA(int e){ppe(e)=per_element;gids(e)=e;});
     auto team=p::TeamPolicyAuto(mesh.nelems(),1);
-    std::unique_ptr<PS> particles(new p::DPS<Particle>(team,mesh.nelems(),count,ppe,gids));
+    auto particles=p::testing::make_particles<Particle>(structure,team,mesh.nelems(),count,ppe,gids);
     auto origin=particles->get<0>();auto target=particles->get<1>();auto ids=particles->get<2>();
     // Assign host corpus IDs independently of padding/order in the particle structure.
     o::Write<o::LO> offsets(mesh.nelems(),0);
@@ -230,8 +232,11 @@ int run(o::Library& library,int dim,bool stress) {
 
 int main(int argc,char** argv) {
   o::Library library(&argc,&argv);
-  if (argc<2 || argc>3) return 2;
+  if(argc<2||argc>4)return 2;
   const int dim=std::stoi(argv[1]);
   if (dim!=2 && dim!=3) return 2;
-  return run(library,dim,argc==3 && std::string(argv[2])=="--stress");
+  bool stress=false;std::string structure="dps";
+  for(int a=2;a<argc;++a){if(std::string(argv[a])=="--stress")stress=true;else structure=argv[a];}
+  if(!p::testing::valid_backend(structure))return 2;
+  return run(library,dim,stress,structure);
 }

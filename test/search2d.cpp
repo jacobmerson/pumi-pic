@@ -1,3 +1,4 @@
+#include "search_member_readback.hpp"
 #include <Omega_h_mesh.hpp>
 #include "pumipic_kktypes.hpp"
 #include "pumipic_adjacency.hpp"
@@ -20,7 +21,7 @@ namespace p = pumipic;
 //-two fp_t[3] arrays, 'Vector3d', for the current and
 // computed (pre adjacency search) positions, and
 //-an integer to store the particles id
-typedef MemberTypes<Vector3d, Vector3d, int> Particle;
+typedef pumipic::SearchMembers<MemberTypes<Vector3d, Vector3d, int>> Particle;
 typedef ps::ParticleStructure<Particle> PS;
 
 void setPtclIds(PS* ptcls) {
@@ -46,13 +47,13 @@ void updatePtclPositions(PS* ptcls) {
   ps::parallel_for(ptcls, updatePtclPos);
 }
 
-void rebuild(p::Mesh& picparts, PS* ptcls, o::LOs elem_ids, const bool output) {
+void rebuild(p::Mesh& picparts, PS* ptcls, pumipic::SearchInteger<Particle> elem_ids, const bool output) {
   updatePtclPositions(ptcls);
   const int ps_capacity = ptcls->capacity();
   auto ids = ptcls->get<2>();
   auto printElmIds = PS_LAMBDA(const int& e, const int& pid, const int& mask) {
     if(output && mask > 0)
-      printf("elem_ids[%d] %d ptcl_id:%d\n", pid, elem_ids[pid], ids(pid));
+      printf("elem_ids(%d) %d ptcl_id:%d\n", pid, elem_ids(pid), ids(pid));
   };
   ps::parallel_for(ptcls, printElmIds);
 
@@ -64,7 +65,7 @@ void rebuild(p::Mesh& picparts, PS* ptcls, o::LOs elem_ids, const bool output) {
   MPI_Comm_rank(MPI_COMM_WORLD, &comm_rank);
   auto lamb = PS_LAMBDA(const int& e, const int& pid, const int& mask) {
     if (mask) {
-      int new_elem = elem_ids[pid];
+      int new_elem = elem_ids(pid);
       ps_elem_ids(pid) = new_elem;
       ps_process_ids(pid) = comm_rank;
       if (new_elem != -1 && is_safe[new_elem] == 0) {
@@ -93,7 +94,7 @@ void search(p::Mesh& picparts, PS* ptcls, bool output=false) {
   assert(ptcls->nElems() == mesh->nelems());
   Omega_h::LO maxLoops = 100;
   const auto psCapacity = ptcls->capacity();
-  o::Write<o::LO> elem_ids(psCapacity,-1);
+  auto elem_ids=initialized_search_member<0>(ptcls,-1);
   Kokkos::Timer timer;
   auto x = ptcls->get<0>();
   auto xtgt = ptcls->get<1>();

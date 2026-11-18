@@ -6,6 +6,7 @@ configure_file(
 set(HEADERS
   pumipic_adjacency.hpp
   pumipic_adjacency.tpp
+  pumipic_search_storage.hpp
   ParticleTracer.tpp
   pumipic_push.hpp
   pumipic_lb.hpp

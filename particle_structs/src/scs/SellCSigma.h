@@ -137,6 +137,18 @@ template <std::size_t N> using Slice = Segment<DataType<N>, device_type>;
   template <typename FunctionType>
   void parallel_for(FunctionType& fn, std::string s="");
 
+    // Reduce over active native slots, excluding allocated padding.
+    template<class Predicate>
+    int count_if(Predicate predicate,const std::string& label) const {
+      if(nPtcls()==0)return 0;
+      const auto mask=particle_mask;
+      int count=0;
+      Kokkos::parallel_reduce(label,Kokkos::RangePolicy<execution_space>(0,capacity()),
+          KOKKOS_LAMBDA(int pid,int& value){if(mask(pid)&&predicate(pid))++value;},count);
+      return count;
+    }
+
+
   //Prints the format of the SCS labeled by prefix
   void printFormat(const char* prefix = "") const;
 

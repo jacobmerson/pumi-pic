@@ -68,6 +68,18 @@ namespace pumipic {
     template <typename FunctionType>
     void parallel_for(FunctionType& fn, std::string name="");
 
+    // Reduce over active native slots, excluding allocated padding.
+    template<class Predicate>
+    int count_if(Predicate predicate,const std::string& label) const {
+      if(nPtcls()==0)return 0;
+
+      int count=0;
+      Kokkos::parallel_reduce(label,Kokkos::RangePolicy<execution_space>(0,nPtcls()),
+          KOKKOS_LAMBDA(int pid,int& value){if(predicate(pid))++value;},count);
+      return count;
+    }
+
+
     void printMetrics(MPI_Comm mpi_comm = MPI_COMM_WORLD) const;
     void printFormat(const char* prefix) const;
 

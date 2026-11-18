@@ -1,3 +1,4 @@
+#include "search_member_readback.hpp"
 #include <ppAssert.h>
 #include "pumipic_adjacency.hpp"
 #include "pumipic_adjacency.tpp"
@@ -26,7 +27,7 @@ namespace ps = particle_structs;
 //-two fp_t[3] arrays, 'Vector3d', for the current and
 //  computed (pre adjacency search) positions, and
 //-an integer to store the particles id
-typedef MemberTypes<Vector3d, Vector3d, int> Particle;
+typedef pumipic::SearchMembers<MemberTypes<Vector3d, Vector3d, int>> Particle;
 typedef ps::ParticleStructure<Particle> PS;
 typedef Kokkos::DefaultExecutionSpace ExeSpace;
 
@@ -157,22 +158,21 @@ bool test_3D_intersection(const std::string mesh_fname, p::Library *lib, bool wi
                    "set_initial_and_final_position");
 
   const auto psCapacity = ptcls->capacity();
-  o::Write<o::LO> xface_id(psCapacity, -1, "intersection faces");
+  auto xface_id=initialized_search_member<2>(ptcls,-1);
 
   const auto elmArea = measure_elements_real(&mesh);
   o::Real tol = p::compute_tolerance_from_area(elmArea);
-  auto inter_points =
-      o::Write<o::Real>(3 * psCapacity, 0.0, "intersection points");
-  o::Write<o::LO> lastExit(psCapacity, -1, "search_last_exit");
-  o::Write<o::LO> ptcl_done(psCapacity, 0, "search_ptcl_done");
-  o::Write<o::LO> elem_ids(psCapacity, tet_id, "elem_ids for find_exit_face");
+  auto inter_points=initialized_search_member<5>(ptcls,0.0);
+  auto lastExit=initialized_search_member<3>(ptcls,-1);
+  auto ptcl_done=initialized_search_member<4>(ptcls,0);
+  auto elem_ids=initialized_search_member<0>(ptcls,tet_id);
 
   if (without_intersections) {
     // Disabling output recording must preserve physical segment traversal.
     bool found = p::search_mesh(*p_mesh, ptcls, particle_init_position,
         particle_final_position, pid_d, elem_ids, false, xface_id, inter_points, 100);
     auto check_destination = PS_LAMBDA(const int, const int pid, const bool mask) {
-      if (mask) PS_ALWAYS_ASSERT(elem_ids[pid] == -1);
+      if (mask) PS_ALWAYS_ASSERT(elem_ids(pid) == -1);
     };
     p::parallel_for(ptcls, check_destination, "check_destination_without_outputs");
     delete ptcls;
@@ -183,14 +183,14 @@ bool test_3D_intersection(const std::string mesh_fname, p::Library *lib, bool wi
                     particle_final_position, elem_ids, ptcl_done, lastExit, inter_points, tol);
 
   const o::Few<o::LO, 2> expected_faces {56, 55};
-  auto lastExit_h = o::HostRead<o::LO>(lastExit);
-  auto inter_points_h = o::HostRead<o::Real>(inter_points);
+  auto lastExit_h = search_field_host(lastExit);
+  auto inter_points_h = search_field_host(inter_points);
   bool passed_xo = (lastExit_h[0] == expected_faces[0]);
   bool passed_yo = (lastExit_h[1] == expected_faces[1]);
 
-  o::Write<o::LO> next_elements = o::deep_copy(o::LOs(elem_ids));
-  p::find_next_element(*p_mesh, ptcls, elem_ids, next_elements, o::LOs(ptcl_done), lastExit);
-  auto elem_ids_h = o::HostRead<o::LO>(next_elements);
+  auto next_elements=initialized_search_member<1>(ptcls,tet_id);
+  p::find_next_element(*p_mesh, ptcls, elem_ids, next_elements, ptcl_done, lastExit);
+  auto elem_ids_h = search_field_host(next_elements);
   o::Few<o::LO, 2> expected_new_elem_ids {3, 1};
   bool passed_xo_new_elem = (elem_ids_h[0] == expected_new_elem_ids[0]);
   bool passed_yo_new_elem = (elem_ids_h[1] == expected_new_elem_ids[1]);

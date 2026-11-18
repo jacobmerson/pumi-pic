@@ -16,6 +16,7 @@ namespace pumipic {
     PP_INLINE T& access(int, int, int) const {return *x;}
     PP_INLINE T& access(int, int, int, int) const {return *x;}
     PP_INLINE T& access(int, int, int, int, int) const {return *x;}
+    PP_INLINE std::size_t size() const {return 0;}
     T* x;
   };
 #endif
@@ -43,6 +44,8 @@ namespace pumipic {
     Segment() : is_view(false) {}
     Segment(ViewType v) : is_view(true), view(v) {}
     Segment(SliceType s) : is_view(false), slice(s) {}
+    PP_INLINE bool isAllocated() const { return size()!=0; }
+    PP_INLINE std::size_t size() const { return is_view?view.extent(0):slice.size(); }
     template <typename U, std::size_t N>
     using checkRank = typename std::enable_if<std::rank<Type>::value == N &&
                                               std::is_same<Type, U>::value,

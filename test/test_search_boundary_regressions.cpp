@@ -1,4 +1,5 @@
 #include <ppAssert.h>
+#include "search_member_readback.hpp"
 #include <Omega_h_build.hpp>
 #include <Omega_h_mesh.hpp>
 #include <pumipic_adjacency.hpp>
@@ -9,7 +10,7 @@
 
 namespace o = Omega_h;
 namespace p = pumipic;
-using Particle = p::MemberTypes<p::Vector3d, p::Vector3d, int>;
+using Particle = pumipic::SearchMembers<p::MemberTypes<p::Vector3d, p::Vector3d, int>>;
 using PS = p::ParticleStructure<Particle>;
 
 int main(int argc, char** argv) {
@@ -53,12 +54,12 @@ int main(int argc, char** argv) {
     };
     p::parallel_for(particles.get(), initialize, "initialize_boundary_regression");
     const int active = o::HostRead<o::LO>(slot)[0];
-    o::Write<o::LO> elements, faces;
-    o::Write<o::Real> points;
+    p::SearchInteger<Particle> elements, faces;
+    p::SearchPoint<Particle> points;
     if (shared) {
       const bool found = p::search_mesh(mesh, particles.get(), origin, target, ids,
                                         elements, true, faces, points, 20);
-      const int actual = o::HostRead<o::LO>(elements)[active];
+      const int actual = search_field_host(elements)[active];
       const int expected = sample == 0 ? 1 : 0;
       std::printf("SHARED_FACE case=%d expected_parent=%d actual_parent=%d found=%d\n",
                   sample, expected, actual, found);
@@ -92,13 +93,13 @@ int main(int argc, char** argv) {
           contains_opposite |= face_vertices[3*face+v] == opposite;
         if (!contains_opposite) expected = face;
       }
-      elements = o::Write<o::LO>(particles->capacity(), 0);
-      o::Write<o::LO> done(particles->capacity(), 0);
-      o::Write<o::LO> exit(particles->capacity(), -1);
-      points = o::Write<o::Real>(3*particles->capacity(), 0);
+      elements = initialized_search_member<0>(particles.get(),0);
+      auto done=initialized_search_member<4>(particles.get(),0);
+      auto exit=initialized_search_member<3>(particles.get(),-1);
+      points = initialized_search_member<5>(particles.get(),0);
       p::find_exit_face(mesh, particles.get(), origin, target, elements, done,
                         exit, points, 1e-8);
-      const int actual = o::HostRead<o::LO>(exit)[active];
+      const int actual=search_field_host(exit)[active];
       std::printf("EDGE_EXIT case=%d expected_face=%d actual_face=%d parameter=%.17g\n",
                   sample, expected, actual, first);
       passed = actual == expected && passed;

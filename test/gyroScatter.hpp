@@ -1,3 +1,4 @@
+#include "search_member_readback.hpp"
 #ifndef GYRO_SCATTER_H
 #define GYRO_SCATTER_H
 
@@ -62,7 +63,7 @@ o::LOs searchAndBuildMap(o::Mesh* mesh, o::Reals element_centroids,
   auto pids = gyro_ps->get<2>();
   int maxLoops = 100;
   int psCapacity = gyro_ps->capacity();
-  o::Write<o::LO> elem_ids(psCapacity, -1);
+  auto elem_ids=initialized_search_member<0>(gyro_ps,-1);
   bool isFound = p::search_mesh_2d(*mesh, gyro_ps, start, end, pids,
                                    elem_ids, maxLoops);
   assert(isFound);
@@ -73,7 +74,7 @@ o::LOs searchAndBuildMap(o::Mesh* mesh, o::Reals element_centroids,
   o::Write<o::LO> gyro_avg_map(nvpe * num_points, -1);
   auto elm2Verts = mesh->ask_down(mesh->dim(), 0);
   auto createGyroMapping = PS_LAMBDA(const int&, const int& pid, const int& mask) {
-    const o::LO parent = elem_ids[pid];
+    const o::LO parent = elem_ids(pid);
     if (mask && parent >= 0) { //skip points outside the domain (parent == -1)
       assert(parent>=0 && parent<numElms);
       const o::LO id = pids(pid);

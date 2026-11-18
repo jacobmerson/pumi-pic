@@ -1,4 +1,5 @@
 #include <ppAssert.h>
+#include "search_member_readback.hpp"
 #include <Omega_h_file.hpp>
 #include <Omega_h_mesh.hpp>
 #include <pumipic_adjacency.hpp>
@@ -8,7 +9,7 @@
 #include <memory>
 namespace o = Omega_h;
 namespace p = pumipic;
-using Particle = p::MemberTypes<p::Vector3d,p::Vector3d,int,p::Vector3d>;
+using Particle = pumipic::SearchMembers<p::MemberTypes<p::Vector3d,p::Vector3d,int,p::Vector3d>>;
 using PS = p::ParticleStructure<Particle>;
 int main(int argc,char** argv) {
   o::Library library(&argc,&argv);
@@ -46,10 +47,10 @@ int main(int argc,char** argv) {
     }
   };
   p::parallel_for(particles.get(),init,"init_contained_segment");
-  o::Write<o::LO> elements,faces;
-  o::Write<o::Real> points;
+  p::SearchInteger<Particle> elements,faces;
+  p::SearchPoint<Particle> points;
   const bool found=p::search_mesh(mesh,particles.get(),origin,target,ids,elements,true,faces,points,200,0);
-  const int parent=o::HostRead<o::LO>(elements)[o::HostRead<o::LO>(slot)[0]];
+  const int parent=search_field_host(elements)[o::HostRead<o::LO>(slot)[0]];
   std::printf("CONTAINED SEGMENT expected_parent=%d actual_parent=%d found=%d\n",initial,parent,found);
   auto continue_motion=PS_LAMBDA(int,int pid,bool mask) {
     if(!mask) return;
@@ -60,7 +61,7 @@ int main(int argc,char** argv) {
   };
   p::parallel_for(particles.get(),continue_motion,"continue_contained_segment");
   const bool second=p::search_mesh(mesh,particles.get(),origin,target,ids,elements,true,faces,points,200,0);
-  const int second_parent=o::HostRead<o::LO>(elements)[o::HostRead<o::LO>(slot)[0]];
+  const int second_parent=search_field_host(elements)[o::HostRead<o::LO>(slot)[0]];
   std::printf("SECOND CONTAINED SEGMENT expected_parent=%d actual_parent=%d found=%d\n",initial,second_parent,second);
   return found && parent==initial && second && second_parent==initial ? 0 : 1;
 }

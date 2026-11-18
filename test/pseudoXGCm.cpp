@@ -1,3 +1,4 @@
+#include "search_member_readback.hpp"
 #include <Omega_h_mesh.hpp>
 #include <particle_structs.hpp>
 #include "pumipic_adjacency.hpp"
@@ -114,13 +115,13 @@ void updatePtclPositions(PS* ptcls) {
 }
 
 void rebuild(p::Mesh& picparts, PS* ptcls, p::Distributor<>& dist,
-             o::LOs elem_ids, const bool output) {
+             pumipic::SearchInteger<Particle> elem_ids, const bool output) {
   updatePtclPositions(ptcls);
   const int ps_capacity = ptcls->capacity();
   auto ids = ptcls->get<2>();
   auto printElmIds = PS_LAMBDA(const int& e, const int& pid, const int& mask) {
     if(output && mask > 0)
-      printf("elem_ids[%d] %d ptcl_id:%d\n", pid, elem_ids[pid], ids(pid));
+      printf("elem_ids(%d) %d ptcl_id:%d\n", pid, elem_ids(pid), ids(pid));
   };
   ps::parallel_for(ptcls, printElmIds);
 
@@ -146,7 +147,7 @@ void search(p::Mesh& picparts, PS* ptcls, p::Distributor<>& dist, bool output) {
   assert(ptcls->nElems() == mesh->nelems());
   Omega_h::LO maxLoops = 200;
   const auto psCapacity = ptcls->capacity();
-  o::Write<o::LO> elem_ids(psCapacity,-1);
+  auto elem_ids=initialized_search_member<0>(ptcls,-1);
   auto x = ptcls->get<0>();
   auto xtgt = ptcls->get<1>();
   auto pid = ptcls->get<2>();

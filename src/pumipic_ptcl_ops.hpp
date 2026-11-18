@@ -1,6 +1,7 @@
 #pragma once
 
 #include "pumipic_mesh.hpp"
+#include "pumipic_search_storage.hpp"
 #include <particle_structs.hpp>
 #include "pumipic_lb.hpp"
 
@@ -14,8 +15,8 @@ namespace pumipic {
      tol - target imbalance for load balancing. (Example 5% imbalance has value 1.05)
      step_factor - (optional) The rate of diffusion for load balancer
   */
-  template <class PS>
-  void migrate_lb_ptcls(Mesh& mesh, PS* ptcls, Omega_h::LOs new_elems,
+  template <class PS,class Elements>
+  void migrate_lb_ptcls(Mesh& mesh, PS* ptcls, Elements new_elems,
                   float tol, float step_factor = 0.5);
 
   /* Migrate/rebuild particle structure
@@ -25,8 +26,8 @@ namespace pumipic {
      tol - target imbalance for load balancing. (Example 5% imbalance has value 1.05)
      step_factor - (optional) The rate of diffusion for load balancer
   */
-  template <class PS>
-  void migrate_ptcls(Mesh& mesh, PS* ptcls, Omega_h::LOs new_elems);
+  template <class PS,class Elements>
+  void migrate_ptcls(Mesh& mesh, PS* ptcls, Elements new_elems);
 
 
   template <class PS>
@@ -50,8 +51,21 @@ namespace pumipic {
     };
     parallel_for(ptcls, setUnsafePtcls, "setUnsafePtcls");
   }
-  template <class PS>
-  void migrate_lb_ptcls(Mesh& mesh, PS* ptcls, Omega_h::LOs elems,
+  template <class PS,class Elements>
+  void setUnsafeProcs(Mesh& mesh, PS* ptcls,
+      Elements elems,
+      typename PS::kkLidView new_elems,typename PS::kkLidView new_procs) {
+    const auto owners=mesh.entOwners(mesh->dim());
+    const auto safe=mesh.safeTag();const int rank=mesh.comm()->rank();
+    auto route=PS_LAMBDA(int,int pid,bool mask){
+      if(!mask){new_elems(pid)=-1;new_procs(pid)=rank;return;}
+      const int element=elems(pid);new_elems(pid)=element;
+      new_procs(pid)=element>=0&&!safe[element]?owners[element]:rank;
+    };
+    parallel_for(ptcls,route,"route_particle_search_members");
+  }
+  template <class PS,class Elements>
+  void migrate_lb_ptcls(Mesh& mesh, PS* ptcls, Elements elems,
                   float tol, float step_factor) {
     Kokkos::Timer init_timer;
     typename PS::kkLidView new_elems("ps_element_ids", ptcls->capacity());
@@ -70,8 +84,8 @@ namespace pumipic {
     RecordTime("migration", migrate_time);
   }
 
-  template <class PS>
-  void migrate_ptcls(Mesh& mesh, PS* ptcls, Omega_h::LOs elems) {
+  template <class PS,class Elements>
+  void migrate_ptcls(Mesh& mesh, PS* ptcls, Elements elems) {
     Kokkos::Timer init_timer;
     typename PS::kkLidView new_elems("ps_element_ids", ptcls->capacity());
     typename PS::kkLidView new_procs("ps_process_ids", ptcls->capacity());

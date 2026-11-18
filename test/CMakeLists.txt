@@ -21,6 +21,7 @@ make_test(test_contained_segment test_contained_segment.cpp)
 make_test(test_search_boundary_regressions test_search_boundary_regressions.cpp)
 make_test(test_trace_execution test_trace_execution.cpp)
 make_test(test_search_correctness test_search_correctness.cpp)
+make_test(test_search_member_storage test_search_member_storage.cpp)
 make_test(test_search_map_certification test_search_map_certification.cpp)
 make_test(test_always_assert test_always_assert.cpp)
 make_test(print_partition print_partition.cpp)
@@ -46,6 +47,24 @@ make_test(loadSerialMesh loadSerialMesh.cpp)
 make_test(particle_adapt particle_adapt.cpp)
 make_test(particle_adapt_snap particle_adapt_snap.cpp)
 include(testing.cmake)
+
+set(search_member_backends csr scs)
+if(ENABLE_CABANA)
+  list(APPEND search_member_backends dps)
+endif()
+foreach(backend IN LISTS search_member_backends)
+  foreach(dim 2 3)
+    mpi_test(search_members_storage_${dim}d_${backend} 1 ./test_search_member_storage ${dim} ${backend})
+    mpi_test(search_members_migration_${dim}d_${backend} 2 ./test_search_member_storage ${dim} ${backend})
+    mpi_test(search_members_execution_${dim}d_${backend} 1 ./test_trace_execution ${dim} ${backend})
+    mpi_test(search_members_oracle_${dim}d_${backend} 1 ./test_search_correctness ${dim} ${backend})
+    set_tests_properties(search_members_storage_${dim}d_${backend}
+      search_members_migration_${dim}d_${backend}
+      search_members_execution_${dim}d_${backend}
+      search_members_oracle_${dim}d_${backend}
+      PROPERTIES LABELS "search;storage" TIMEOUT 180)
+  endforeach()
+endforeach()
 
 bob_end_subdir()
 

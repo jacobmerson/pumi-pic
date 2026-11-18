@@ -1,4 +1,6 @@
+#include "search_member_readback.hpp"
 #include <ppAssert.h>
+#include "search_member_readback.hpp"
 #include <Omega_h_file.hpp>
 #include <Omega_h_mesh.hpp>
 #include <pumipic_adjacency.hpp>
@@ -11,7 +13,7 @@
 
 namespace o = Omega_h;
 namespace p = pumipic;
-using Particle = p::MemberTypes<p::Vector3d, p::Vector3d, int, p::Vector3d>;
+using Particle = pumipic::SearchMembers<p::MemberTypes<p::Vector3d, p::Vector3d, int, p::Vector3d>>;
 using PS = p::ParticleStructure<Particle>;
 
 // Host-side reference check, independent of the tracing/recovery helpers.
@@ -80,15 +82,15 @@ struct RecordWalk {
   }
 
   template <typename Origin, typename Target>
-  void operator()(o::Mesh& mesh, PS* particles, o::Write<o::LO>& elements,
-                  o::Write<o::LO>& next, o::Write<o::LO>& faces,
-                  o::Write<o::LO>& exits, o::Write<o::Real>& points,
-                  o::Write<o::LO>& done, Origin origin, Target target) const {
+  void operator()(o::Mesh& mesh, PS* particles, p::SearchInteger<Particle>& elements,
+                  p::SearchInteger<Particle>& next, p::SearchInteger<Particle>& faces,
+                  p::SearchInteger<Particle>& exits, p::SearchPoint<Particle>& points,
+                  p::SearchInteger<Particle>& done, Origin origin, Target target) const {
     if (verbose) {
-      const auto parent = o::HostRead<o::LO>(elements)[slot];
-      const auto next_parent = o::HostRead<o::LO>(next)[slot];
-      const auto face = o::HostRead<o::LO>(exits)[slot];
-      const auto crossing = o::HostRead<o::Real>(points);
+      const auto parent = search_field_host(elements)[slot];
+      const auto next_parent = search_field_host(next)[slot];
+      const auto face = search_field_host(exits)[slot];
+      const auto crossing = search_field_host(points,mesh.dim());
       std::printf("WALK parent=%d face=%d next=%d point=(%.17g, %.17g, %.17g)\n",
                   parent, face, next_parent, crossing[3*slot],
                   crossing[3*slot+1], crossing[3*slot+2]);
@@ -182,13 +184,13 @@ int main(int argc, char** argv) {
   const int slot = o::HostRead<o::LO>(active_slot)[0];
   if (slot < 0) return 2;
   RecordWalk handler{verbose, slot, start, target, tolerance};
-  o::Write<o::LO> elements, next, faces, exits, done;
-  o::Write<o::Real> points;
+  p::SearchInteger<Particle> elements, next, faces, exits, done;
+  p::SearchPoint<Particle> points;
   auto measures = measure_elements_real(&mesh);
   const bool found = p::trace_particle_through_mesh(mesh, particles.get(), origin,
       destination, ids, elements, next, true, faces, points, exits, 200, true,
       handler, measures, done, tolerance);
-  const int parent = o::HostRead<o::LO>(elements)[slot];
+  const int parent = search_field_host(elements)[slot];
   if (!found || parent < 0) return 1;
   const auto bcc = barycentric(vertices, coordinates, parent, target);
   const bool contains = p::all_positive(bcc, tolerance);

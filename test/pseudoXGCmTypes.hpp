@@ -1,3 +1,4 @@
+#include "search_member_readback.hpp"
 #ifndef PSEUDO_XGCM_TYPES_H
 #define PSEUDO_XGCM_TYPES_H
 #include "pumipic_kktypes.hpp"
@@ -15,7 +16,7 @@ namespace o = Omega_h;
 namespace p = pumipic;
 namespace ps = particle_structs;
 
-typedef MemberTypes<Vector3d, Vector3d, int> Point;
+typedef pumipic::SearchMembers<MemberTypes<Vector3d, Vector3d, int>> Point;
 typedef ps::ParticleStructure<Point> PSpt;
 
 //To demonstrate push and adjacency search we store:
@@ -25,7 +26,7 @@ typedef ps::ParticleStructure<Point> PSpt;
 //-a float to store the value of the constant 'b'
 // that defines the ellipse
 //-a float to store the angle of the particle in polar coordinates
-typedef MemberTypes<Vector3d, Vector3d, int, float, float> Particle;
+typedef pumipic::SearchMembers<MemberTypes<Vector3d, Vector3d, int, float, float>> Particle;
 typedef ps::ParticleStructure<Particle> PS;
 
 #endif

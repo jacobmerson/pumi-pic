@@ -75,6 +75,19 @@ namespace pumipic {
     template <typename FunctionType>
     void parallel_for(FunctionType& fn, std::string s="");
 
+    // Count a predicate over active native slots only. Padding is never
+    // interpreted as particle state, even when capacity exceeds nPtcls().
+    template<class Predicate>
+    int count_if(Predicate predicate,const std::string& label) const {
+      if(nPtcls()==0)return 0;
+      const auto mask=Cabana::slice<DPS_DT::size-1>(*aosoa_);
+      int count=0;
+      Kokkos::parallel_reduce(label,Kokkos::RangePolicy<execution_space>(0,capacity_),
+          KOKKOS_LAMBDA(int pid,int& value){if(mask(pid)&&predicate(pid))++value;},count);
+      return count;
+    }
+
+
     void printMetrics(MPI_Comm mpi_comm = MPI_COMM_WORLD) const;
     void printFormat(const char* prefix) const;
 
@@ -411,6 +424,7 @@ namespace pumipic {
 
     template <typename FunctionType>
     void parallel_for(FunctionType& fn, std::string s="") {reportError();}
+    template<class Predicate> int count_if(Predicate,const std::string&) const {reportError();return 0;}
 
     void printMetrics(MPI_Comm mpi_comm = MPI_COMM_WORLD) const {reportError();}
     void printFormat(const char* prefix) const {reportError();}

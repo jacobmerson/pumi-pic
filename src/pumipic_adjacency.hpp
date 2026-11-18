@@ -8,6 +8,7 @@
 #include "Omega_h_shape.hpp"
 
 #include <particle_structs.hpp>
+#include "pumipic_search_storage.hpp"
 
 #include "pumipic_utils.hpp"
 #include "pumipic_constants.hpp"
@@ -26,8 +27,8 @@ enum class LegacySearchKind { two_dimensional, three_dimensional, overload };
 
 template <class ParticleType, typename Origin, typename Target, typename Ids>
 bool search_mesh_legacy(o::Mesh& mesh, ParticleStructure<ParticleType>* particles,
-    Origin origin, Target target, Ids ids, o::Write<o::LO>& elements,
-    o::Write<o::Real>& points, o::Write<o::LO>& faces,
+    Origin origin, Target target, Ids ids, SearchInteger<ParticleType>& elements,
+    SearchPoint<ParticleType>& points, SearchInteger<ParticleType>& faces,
     LegacySearchKind kind, int looplimit, int debug);
 
   /*
@@ -48,10 +49,10 @@ bool search_mesh_legacy(o::Mesh& mesh, ParticleStructure<ParticleType>* particle
   template <class ParticleType, typename Origin, typename SegmentInt, typename Target = Origin>
   bool search_mesh(o::Mesh& mesh, ParticleStructure<ParticleType>* ptcls,
                    Origin x_ps_orig, Target x_ps_tgt, SegmentInt pids,
-                   o::Write<o::LO>& elem_ids,
+                   SearchInteger<ParticleType>& elem_ids,
                    bool requireIntersection,
-                   o::Write<o::LO>& inter_faces,
-                   o::Write<o::Real>& inter_points,
+                   SearchInteger<ParticleType>& inter_faces,
+                   SearchPoint<ParticleType>& inter_points,
                    int looplimit = 0, 
                    int debug = 0);
 
@@ -330,10 +331,10 @@ OMEGA_H_DEVICE o::LO find_segment_exit_edge(
 
 // Compatibility entry points retain their argument order, but use the common
 // tracer rather than maintaining independent 3D traversal loops.
-template <class ParticleStruct, typename Origin, typename Target, typename Ids>
-bool search_mesh_3d(o::Mesh& mesh, ParticleStruct* particles,
-    Origin origin, Target target, Ids ids, o::Write<o::LO>& elements,
-    o::Write<o::Real>& points, o::Write<o::LO>& faces,
+template <class ParticleType, typename Origin, typename Target, typename Ids>
+bool search_mesh_3d(o::Mesh& mesh, ParticleStructure<ParticleType>* particles,
+    Origin origin, Target target, Ids ids, SearchInteger<ParticleType>& elements,
+    SearchPoint<ParticleType>& points, SearchInteger<ParticleType>& faces,
     int looplimit = 0, int debug = 0) {
   OMEGA_H_CHECK(mesh.dim() == 3);
   return search_mesh_legacy(mesh, particles, origin, target, ids, elements,
@@ -342,8 +343,8 @@ bool search_mesh_3d(o::Mesh& mesh, ParticleStruct* particles,
 
 template <class ParticleType, typename Origin, typename Ids, typename Target = Origin>
 bool search_mesh(o::Mesh& mesh, ParticleStructure<ParticleType>* particles,
-    Origin origin, Target target, Ids ids, o::Write<o::LO>& elements,
-    o::Write<o::Real>& points, o::Write<o::LO>& faces,
+    Origin origin, Target target, Ids ids, SearchInteger<ParticleType>& elements,
+    SearchPoint<ParticleType>& points, SearchInteger<ParticleType>& faces,
     int looplimit = 0, int debug = 0) {
   return search_mesh_legacy(mesh, particles, origin, target, ids, elements,
       points, faces, LegacySearchKind::overload, looplimit, debug);
@@ -592,24 +593,24 @@ OMEGA_H_DEVICE o::Vector<3> closest_point_on_triangle(
 
 // The old 2D API uses -1 for "start from the particle parent" and -nelems
 // for a particle already outside after a field-following operation.
-template <class ParticleStruct, typename Origin, typename Target, typename Ids>
-bool search_mesh_2d(o::Mesh& mesh, ParticleStruct* particles,
-    Origin origin, Target target, Ids ids, o::Write<o::LO> elements,
+template <class ParticleType, typename Origin, typename Target, typename Ids>
+bool search_mesh_2d(o::Mesh& mesh, ParticleStructure<ParticleType>* particles,
+    Origin origin, Target target, Ids ids, SearchInteger<ParticleType> elements,
     int looplimit = 0, bool debug = false) {
   OMEGA_H_CHECK(mesh.dim() == 2);
   OMEGA_H_CHECK(elements.size() == particles->capacity());
   const auto outside = -mesh.nelems();
   auto initialize = PS_LAMBDA(const int parent, const int pid, const bool mask) {
     if (!mask)
-      elements[pid] = -1;
-    else if (elements[pid] == -1)
-      elements[pid] = parent;
-    else if (elements[pid] == outside)
-      elements[pid] = -1;
+      elements(pid) = -1;
+    else if (elements(pid) == -1)
+      elements(pid) = parent;
+    else if (elements(pid) == outside)
+      elements(pid) = -1;
   };
   parallel_for(particles, initialize, "search_2d_initialize");
-  o::Write<o::LO> faces;
-  o::Write<o::Real> points;
+  SearchInteger<ParticleType> faces;
+  SearchPoint<ParticleType> points;
   const bool found = search_mesh_legacy(mesh, particles, origin, target, ids,
       elements, points, faces, LegacySearchKind::two_dimensional, looplimit, debug);
   if (!found) {
@@ -617,13 +618,13 @@ bool search_mesh_2d(o::Mesh& mesh, ParticleStruct* particles,
     const auto coords = mesh.coords();
     const auto areas = measure_elements_real(&mesh);
     auto discard_unlocated = PS_LAMBDA(const int, const int pid, const bool mask) {
-      if (!mask || elements[pid] < 0) return;
-      const auto elem = elements[pid];
+      if (!mask || elements(pid) < 0) return;
+      const auto elem = elements(pid);
       const auto verts = o::gather_verts<3>(vertices, elem);
       o::Vector<3> barycentric;
       barycentric_tri(areas, o::gather_vectors<3, 2>(coords, verts),
                        makeVector2(pid, target), barycentric, elem);
-      if (!all_positive(barycentric)) elements[pid] = -1;
+      if (!all_positive(barycentric)) elements(pid) = -1;
     };
     parallel_for(particles, discard_unlocated, "search_2d_discard_unlocated");
   }

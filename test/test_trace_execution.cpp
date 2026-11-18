@@ -1,4 +1,6 @@
+#include "particle_backend.hpp"
 #include <ppAssert.h>
+#include "search_member_readback.hpp"
 #include <Omega_h_build.hpp>
 #include <Omega_h_mesh.hpp>
 #include <pumipic_adjacency.hpp>
@@ -11,16 +13,16 @@
 
 namespace o = Omega_h;
 namespace p = pumipic;
-using Particle = p::MemberTypes<p::Vector3d, p::Vector3d, int>;
+using Particle = pumipic::SearchMembers<p::MemberTypes<p::Vector3d, p::Vector3d, int>>;
 using PS = p::ParticleStructure<Particle>;
 
 // Compare direct and delegated policy execution, including returned intermediate
 // state at loop limits. This also guards experimental fused execution paths.
 struct DelegatingRemoval {
   template <typename Origin, typename Target>
-  void operator()(o::Mesh& mesh, PS* particles, o::Write<o::LO>& elements,
-      o::Write<o::LO>& next, o::Write<o::LO>& faces, o::Write<o::LO>& exits,
-      o::Write<o::Real>& points, o::Write<o::LO>& done,
+  void operator()(o::Mesh& mesh, PS* particles, p::SearchInteger<Particle>& elements,
+      p::SearchInteger<Particle>& next, p::SearchInteger<Particle>& faces, p::SearchInteger<Particle>& exits,
+      p::SearchPoint<Particle>& points, p::SearchInteger<Particle>& done,
       Origin origin, Target target) const {
     p::RemoveParticleOnGeometricModelExit<Particle, Origin> policy(mesh, true);
     policy(mesh, particles, elements, next, faces, exits, points, done, origin, target);
@@ -36,8 +38,8 @@ struct Snapshot {
 template <typename Policy>
 Snapshot trace(o::Mesh& mesh, PS* particles, Policy& policy, int slot, int limit,
                o::Reals& areas, const o::Reals& maps) {
-  o::Write<o::LO> elements, next, faces, exits, done;
-  o::Write<o::Real> points;
+  p::SearchInteger<Particle> elements, next, faces, exits, done;
+  p::SearchPoint<Particle> points;
   const bool found = p::trace_particle_through_mesh(mesh, particles,
       particles->get<0>(), particles->get<1>(), particles->get<2>(),
       elements, next, true, faces, points, exits, limit, false, policy,
@@ -46,17 +48,19 @@ Snapshot trace(o::Mesh& mesh, PS* particles, Policy& policy, int slot, int limit
       , maps
 #endif
       );
-  Snapshot result{found, o::HostRead<o::LO>(elements)[slot],
-      o::HostRead<o::LO>(next)[slot], o::HostRead<o::LO>(faces)[slot],
-      o::HostRead<o::LO>(exits)[slot], o::HostRead<o::LO>(done)[slot], {0,0,0}};
-  const o::HostRead<o::Real> coordinates(points);
+  Snapshot result{found, search_field_host(elements)[slot],
+      search_field_host(next)[slot], search_field_host(faces)[slot],
+      search_field_host(exits)[slot], search_field_host(done)[slot], {0,0,0}};
+  const auto coordinates=search_field_host(points,mesh.dim());
   for (int d = 0; d < mesh.dim(); ++d) result.point[d] = coordinates[mesh.dim()*slot+d];
   return result;
 }
 
 int main(int argc, char** argv) {
   o::Library library(&argc, &argv);
-  if (argc != 2) return 2;
+  if(argc<2||argc>3)return 2;
+  const std::string structure=argc==3?argv[2]:"dps";
+  if(!p::testing::valid_backend(structure))return 2;
   const int dim = std::stoi(argv[1]);
   if (dim != 2 && dim != 3) return 2;
   PS_ALWAYS_ASSERT(library.world()->size() == 1);
@@ -98,7 +102,7 @@ int main(int argc, char** argv) {
   PS::kkGidView gids("element_ids", mesh.nelems());
   o::parallel_for(mesh.nelems(), OMEGA_H_LAMBDA(int e) { ppe(e) = e == 0; gids(e) = e; });
   auto policy = p::TeamPolicyAuto(mesh.nelems(), 1);
-  std::unique_ptr<PS> particles(new p::DPS<Particle>(policy,mesh.nelems(),1,ppe,gids));
+  auto particles=p::testing::make_particles<Particle>(structure,policy,mesh.nelems(),1,ppe,gids);
   auto origin = particles->get<0>(); auto destination = particles->get<1>();
   auto ids = particles->get<2>();
   o::Write<o::LO> active_slot(1,-1);

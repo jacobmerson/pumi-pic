@@ -1,3 +1,4 @@
+#include "search_member_readback.hpp"
 #include <ppAssert.h>
 /*
  * Fuad's two-trajectory Gmsh regression: one particle stops inside element 12,
@@ -30,7 +31,7 @@ namespace o = Omega_h;
 namespace p = pumipic;
 namespace ps = particle_structs;
 
-typedef MemberTypes<Vector3d, Vector3d, int> Particle;
+typedef pumipic::SearchMembers<MemberTypes<Vector3d, Vector3d, int>> Particle;
 typedef ps::ParticleStructure<Particle> PS;
 typedef Kokkos::DefaultExecutionSpace ExeSpace;
 
@@ -188,11 +189,10 @@ bool test_search_mesh(const std::string mesh_fname, p::Library *lib) {
 
   const auto psCapacity = ptcls->capacity();
 
-  auto inter_points =
-      o::Write<o::Real>(3 * psCapacity, 0.0, "intersection points");
-  o::Write<o::LO> boundary_faces(psCapacity, -1, "search_last_exit");
-  o::Write<o::LO> ptcl_done(psCapacity, 0, "search_ptcl_done");
-  o::Write<o::LO> elem_ids;
+  auto inter_points=initialized_search_member<5>(ptcls,0.0);
+  auto boundary_faces=initialized_search_member<2>(ptcls,-1);
+  auto ptcl_done=initialized_search_member<4>(ptcls,0);
+  pumipic::SearchInteger<Particle> elem_ids;
 
   auto x_ps_d = ptcls->get<0>();
   auto x_ps_tgt = ptcls->get<1>();
@@ -201,8 +201,8 @@ bool test_search_mesh(const std::string mesh_fname, p::Library *lib) {
   bool found = p::search_mesh(*p_mesh, ptcls, x_ps_d, x_ps_tgt, pids, elem_ids, true,
                  boundary_faces, inter_points, 100, true);
 
-  auto elem_ids_host = o::HostRead<o::LO>(elem_ids);
-  auto boundary_faces_host = o::HostRead<o::LO>(boundary_faces);
+  auto elem_ids_host = search_field_host(elem_ids);
+  auto boundary_faces_host = search_field_host(boundary_faces);
 
   bool found_correct_dest_elem = elem_ids_host[0]==12 && elem_ids_host[1]==-1;
   bool found_correct_dest_face = boundary_faces_host[0]==-1 && boundary_faces_host[1]==16;

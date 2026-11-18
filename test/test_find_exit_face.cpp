@@ -1,3 +1,4 @@
+#include "search_member_readback.hpp"
 #include <ppAssert.h>
 /*
     * Test for find_exit_face() function in pumipic_adjacency.tpp
@@ -56,7 +57,7 @@ namespace ps = particle_structs;
 //-two fp_t[3] arrays, 'Vector3d', for the current and
 //  computed (pre adjacency search) positions, and
 //-an integer to store the particles id
-typedef MemberTypes<Vector3d, Vector3d, int> Particle;
+typedef pumipic::SearchMembers<MemberTypes<Vector3d, Vector3d, int>> Particle;
 typedef ps::ParticleStructure<Particle> PS;
 typedef Kokkos::DefaultExecutionSpace ExeSpace;
 
@@ -219,23 +220,22 @@ bool test_2D_intersection(const std::string mesh_fname, p::Library *lib, bool wi
                    "set_initial_and_final_position");
 
   const auto psCapacity = ptcls->capacity();
-  o::Write<o::Real> xpoints_d(2 * psCapacity, 0.0, "intersection points");
-  o::Write<o::LO> xface_id(psCapacity, -1, "intersection faces");
+  auto xpoints_d=initialized_search_member<5>(ptcls,0.0);
+  auto xface_id=initialized_search_member<2>(ptcls,-1);
 
   const auto elmArea = measure_elements_real(&mesh);
   o::Real tol = p::compute_tolerance_from_area(elmArea);
-  auto inter_points =
-      o::Write<o::Real>(2 * psCapacity, 0.0, "intersection points");
-  o::Write<o::LO> lastExit(psCapacity, -1, "search_last_exit");
-  o::Write<o::LO> ptcl_done(psCapacity, 0, "search_ptcl_done");
-  o::Write<o::LO> elem_ids(psCapacity, 1, "elem_ids for find_exit_face");
+  auto inter_points=initialized_search_member<5>(ptcls,0.0);
+  auto lastExit=initialized_search_member<3>(ptcls,-1);
+  auto ptcl_done=initialized_search_member<4>(ptcls,0);
+  auto elem_ids=initialized_search_member<0>(ptcls,1);
 
   if (without_intersections) {
     // Disabling output recording must preserve physical segment traversal.
     bool found = p::search_mesh(*p_mesh, ptcls, particle_init_position,
         particle_final_position, pid_d, elem_ids, false, xface_id, inter_points, 100);
     auto check_destination = PS_LAMBDA(const int, const int pid, const bool mask) {
-      if (mask) PS_ALWAYS_ASSERT(elem_ids[pid] == 2);
+      if (mask) PS_ALWAYS_ASSERT(elem_ids(pid) == 2);
     };
     p::parallel_for(ptcls, check_destination, "check_destination_without_outputs");
     // The single-point helper runs inside a kernel and shares segment intersection.
@@ -255,17 +255,17 @@ bool test_2D_intersection(const std::string mesh_fname, p::Library *lib, bool wi
     p::parallel_for(ptcls, check_point, "check_device_point_search");
 
     // Keep the legacy -1 and -nelems sentinels, including an outside particle.
-    o::Write<o::LO> legacy_ids(psCapacity, -1);
+    auto legacy_ids=initialized_search_member<0>(ptcls,-1);
     // Capture the scalar, not the host mesh, in device kernels.
     const auto outside = -mesh.nelems();
     auto seed_outside = PS_LAMBDA(const int, const int pid, const bool mask) {
-      if (mask && pid == 1) legacy_ids[pid] = outside;
+      if (mask && pid == 1) legacy_ids(pid) = outside;
     };
     p::parallel_for(ptcls, seed_outside, "seed_legacy_outside");
     found = p::search_mesh_2d(*p_mesh, ptcls, particle_init_position,
         particle_final_position, pid_d, legacy_ids, 100) && found;
     auto check_legacy = PS_LAMBDA(const int, const int pid, const bool mask) {
-      if (mask) PS_ALWAYS_ASSERT(legacy_ids[pid] == (pid == 1 ? -1 : 2));
+      if (mask) PS_ALWAYS_ASSERT(legacy_ids(pid) == (pid == 1 ? -1 : 2));
     };
     p::parallel_for(ptcls, check_legacy, "check_legacy_sentinels");
     delete ptcls;
@@ -275,8 +275,8 @@ bool test_2D_intersection(const std::string mesh_fname, p::Library *lib, bool wi
   p::find_exit_face(*p_mesh, ptcls, particle_init_position,
                     particle_final_position, elem_ids, ptcl_done, lastExit, inter_points, tol);
 
-  auto lastExit_h = o::HostRead<o::LO>(lastExit);
-  auto inter_points_h = o::HostRead<o::Real>(inter_points);
+  auto lastExit_h = search_field_host(lastExit);
+  auto inter_points_h = search_field_host(inter_points,2);
   bool passed_xo = (lastExit_h[0] == 7);
   bool passed_yo = (lastExit_h[1] == 2);
   if (!passed_xo) {
@@ -317,9 +317,9 @@ bool test_2D_intersection(const std::string mesh_fname, p::Library *lib, bool wi
     bool is_found = p::search_mesh<Particle>(*p_mesh, ptcls, particle_init_position,
                                               particle_final_position, pid_d, elem_ids,
                                               true, xface_id, xpoints_d);
-    auto xface_id_h = o::HostRead<o::LO>(xface_id);
-    auto xpoints_d_h = o::HostRead<o::Real>(xpoints_d);
-    auto elem_ids_h = o::HostRead<o::LO>(elem_ids);
+    auto xface_id_h = search_field_host(xface_id);
+    auto xpoints_d_h = search_field_host(xpoints_d,2);
+    auto elem_ids_h = search_field_host(elem_ids);
     is_found = is_found && elem_ids_h[0] == 2 && elem_ids_h[1] == 2;
     printf("Search mesh operation %s\n", is_found ? "succeeded" : "failed");
     if (!is_found) {

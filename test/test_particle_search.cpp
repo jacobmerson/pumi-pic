@@ -1,3 +1,4 @@
+#include "search_member_readback.hpp"
 #include <ppAssert.h>
 /*
  * Fuad's two-trajectory Gmsh regression: one particle stops inside element 12,
@@ -33,46 +34,46 @@ namespace o = Omega_h;
 namespace p = pumipic;
 namespace ps = particle_structs;
 
-typedef MemberTypes<Vector3d, Vector3d, int> Particle;
+typedef pumipic::SearchMembers<MemberTypes<Vector3d, Vector3d, int>> Particle;
 typedef ps::ParticleStructure<Particle> PS;
 typedef Kokkos::DefaultExecutionSpace ExeSpace;
 
 void apply_vacuum_boundary_condition(o::Mesh &mesh, PS *ptcls,
-                                  o::Write<o::LO>& elem_ids,
-                                  o::Write<o::LO>& ptcl_done,
-                                  o::Write<o::LO>& lastExit,
-                                  o::Write<o::LO>& xFace) {
+                                  pumipic::SearchInteger<Particle>& elem_ids,
+                                  pumipic::SearchInteger<Particle>& ptcl_done,
+                                  pumipic::SearchInteger<Particle>& lastExit,
+                                  pumipic::SearchInteger<Particle>& xFace) {
   const auto& side_is_exposed = o::mark_exposed_sides(&mesh);
 
   auto checkExposedEdges = PS_LAMBDA(const int e, const int pid, const int mask){
-    if (mask > 0 && !ptcl_done[pid]){
-        printf("lastExit[%d] = %d\n", pid, lastExit[pid]);
-        if (lastExit[pid] == -1) {
-            ptcl_done[pid] = 1;
+    if (mask > 0 && !ptcl_done(pid)){
+        printf("lastExit(%d) = %d\n", pid, lastExit(pid));
+        if (lastExit(pid) == -1) {
+            ptcl_done(pid) = 1;
         } else {
-            assert(lastExit[pid] != -1);
-            const o::LO bridge = lastExit[pid];
+            assert(lastExit(pid) != -1);
+            const o::LO bridge = lastExit(pid);
             const bool exposed = side_is_exposed[bridge];
-            ptcl_done[pid] = exposed;
-            xFace[pid] = lastExit[pid];
-            elem_ids[pid] = exposed ? -1 : elem_ids[pid];
+            ptcl_done(pid) = exposed;
+            xFace(pid) = lastExit(pid);
+            elem_ids(pid) = exposed ? -1 : elem_ids(pid);
         }
     }
   };
   p::parallel_for(ptcls, checkExposedEdges, "apply vacumm boundary condition");
 }
 
-void move_to_new_element(o::Mesh &mesh, PS *ptcls, o::Write<o::LO>& elem_ids,
-                         o::Write<o::LO>& ptcl_done, o::Write<o::LO>& lastExit) {
+void move_to_new_element(o::Mesh &mesh, PS *ptcls, pumipic::SearchInteger<Particle>& elem_ids,
+                         pumipic::SearchInteger<Particle>& ptcl_done, pumipic::SearchInteger<Particle>& lastExit) {
   const int dim = mesh.dim();
   const auto& face2elems = mesh.ask_up(dim-1, dim);
   const auto& face2elemElem = face2elems.ab2b;
   const auto& face2elemOffset = face2elems.a2ab;
 
   auto set_next_element = PS_LAMBDA(const int &e, const int &pid, const int &mask) {
-    if (mask > 0 && !ptcl_done[pid]) {
-      auto searchElm = elem_ids[pid];
-      auto bridge = lastExit[pid];
+    if (mask > 0 && !ptcl_done(pid)) {
+      auto searchElm = elem_ids(pid);
+      auto bridge = lastExit(pid);
       auto e2f_first = face2elemOffset[bridge];
       auto e2f_last = face2elemOffset[bridge + 1];
       auto upFaces = e2f_last - e2f_first;
@@ -82,16 +83,16 @@ void move_to_new_element(o::Mesh &mesh, PS *ptcls, o::Write<o::LO>& elem_ids,
       assert(faceA != faceB);
       assert(faceA == searchElm || faceB == searchElm);
       auto nextElm = (faceA == searchElm) ? faceB : faceA;
-      elem_ids[pid] = nextElm;
+      elem_ids(pid) = nextElm;
     }
   };
   parallel_for(ptcls, set_next_element, "pumipic_set_next_element");
 }
 
 template <typename Segment>
-void handle_particle_at_elem_boundary(o::Mesh &mesh, PS *ptcls, o::Write<o::LO> &elem_ids, o::Write<o::LO> &next_elements,
-               o::Write<o::LO> &inter_faces, o::Write<o::LO> &lastExit, o::Write<o::Real> &inter_points,
-               o::Write<o::LO> &ptcl_done, Segment origin, Segment destination) {
+void handle_particle_at_elem_boundary(o::Mesh &mesh, PS *ptcls, pumipic::SearchInteger<Particle> &elem_ids, pumipic::SearchInteger<Particle> &next_elements,
+               pumipic::SearchInteger<Particle> &inter_faces, pumipic::SearchInteger<Particle> &lastExit, pumipic::SearchPoint<Particle> &inter_points,
+               pumipic::SearchInteger<Particle> &ptcl_done, Segment origin, Segment destination) {
   apply_vacuum_boundary_condition(mesh, ptcls, elem_ids, ptcl_done, lastExit, inter_faces);
   move_to_new_element(mesh, ptcls, elem_ids, ptcl_done, lastExit);
 }
@@ -145,10 +146,10 @@ bool is_inside3D(o::Mesh &mesh, o::LO elem_id, const o::Vector<3> point) {
 // Namespace-scope callable types can enclose CUDA extended lambdas.
 struct VacuumBoundaryHandler {
   template <typename Segment>
-  void operator()(o::Mesh& mesh, PS* particles, o::Write<o::LO>& elements,
-                  o::Write<o::LO>& next, o::Write<o::LO>& faces,
-                  o::Write<o::LO>& exits, o::Write<o::Real>& points,
-                  o::Write<o::LO>& done, Segment origin, Segment destination) const {
+  void operator()(o::Mesh& mesh, PS* particles, pumipic::SearchInteger<Particle>& elements,
+                  pumipic::SearchInteger<Particle>& next, pumipic::SearchInteger<Particle>& faces,
+                  pumipic::SearchInteger<Particle>& exits, pumipic::SearchPoint<Particle>& points,
+                  pumipic::SearchInteger<Particle>& done, Segment origin, Segment destination) const {
     handle_particle_at_elem_boundary(mesh, particles, elements, next, faces,
                                     exits, points, done, origin, destination);
   }
@@ -196,7 +197,7 @@ bool test_particle_search(const std::string mesh_fname, p::Library *lib) {
   PS *ptcls = new p::DPS<Particle>(policy, ne, 2, ptcls_per_elem, element_gids);
   printf("DPS Particle structure created successfully\n");
 #else
-  PS *ptcls = PS *ptcls = new SellCSigma<Particle>(
+  PS *ptcls = new SellCSigma<Particle>(
       policy, 10, 10, ne, 2, ptcls_per_elem, element_gids);
   printf("SellCSigma Particle structure created successfully\n");
 #endif
@@ -262,26 +263,25 @@ bool test_particle_search(const std::string mesh_fname, p::Library *lib) {
 
   const auto psCapacity = ptcls->capacity();
 
-  auto inter_points =
-      o::Write<o::Real>(3 * psCapacity, 0.0, "intersection points");
-  o::Write<o::LO> lastExit(psCapacity, -1, "search_last_exit");
-  o::Write<o::LO> ptcl_done(psCapacity, 0, "search_ptcl_done");
-  o::Write<o::LO> elem_ids;
+  auto inter_points=initialized_search_member<5>(ptcls,0.0);
+  auto lastExit=initialized_search_member<3>(ptcls,-1);
+  auto ptcl_done=initialized_search_member<4>(ptcls,0);
+  pumipic::SearchInteger<Particle> elem_ids;
 
   auto x_ps_d = ptcls->get<0>();
   auto x_ps_tgt = ptcls->get<1>();
   auto pids = ptcls->get<2>();
 
-  o::Write<o::LO> next_elements;
-  o::Write<o::LO> inter_faces;
+  pumipic::SearchInteger<Particle> next_elements;
+  pumipic::SearchInteger<Particle> inter_faces;
   VacuumBoundaryHandler handler;
   auto elm_area = measure_elements_real(p_mesh);
   bool found = p::trace_particle_through_mesh(*p_mesh, ptcls, x_ps_d, x_ps_tgt, pids,
                  elem_ids, next_elements, true, inter_faces, inter_points, lastExit,
                  100, true, handler, elm_area, ptcl_done);
 
-  auto elem_ids_host = o::HostRead<o::LO>(elem_ids);
-  auto lastExit_host = o::HostRead<o::LO>(lastExit);
+  auto elem_ids_host = search_field_host(elem_ids);
+  auto lastExit_host = search_field_host(lastExit);
 
   bool found_correct_dest_elem = elem_ids_host[0]==12 && elem_ids_host[1]==-1;
   bool found_correct_dest_face = lastExit_host[0]==-1 && lastExit_host[1]==16;

@@ -30,6 +30,17 @@ namespace pumipic {
     throw 1;
   }
 
+  template<class DataTypes,class MemSpace,class Predicate>
+  int parallel_count_if(ParticleStructure<DataTypes,MemSpace>* particles,
+      Predicate predicate,const std::string& label) {
+    if(auto* backend=dynamic_cast<SellCSigma<DataTypes,MemSpace>*>(particles))return backend->count_if(predicate,label);
+    if(auto* backend=dynamic_cast<CSR<DataTypes,MemSpace>*>(particles))return backend->count_if(predicate,label);
+    if(auto* backend=dynamic_cast<CabM<DataTypes,MemSpace>*>(particles))return backend->count_if(predicate,label);
+    if(auto* backend=dynamic_cast<DPS<DataTypes,MemSpace>*>(particles))return backend->count_if(predicate,label);
+    printError("Particle structure does not support count_if: %s\n",label.c_str());
+    throw 1;
+  }
+
   template <typename MSpace, typename DataTypes, typename MemSpace>
   void copyParticleData(ParticleStructure<DataTypes, MemSpace>* target, ParticleStructure<DataTypes, MSpace>* source) {
     SellCSigma<DataTypes, MemSpace>* scs = dynamic_cast<SellCSigma<DataTypes, MemSpace>*>(target);

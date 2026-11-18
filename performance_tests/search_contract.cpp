@@ -1,3 +1,5 @@
+#include "../test/particle_backend.hpp"
+#include "../test/search_member_readback.hpp"
 #include <Omega_h_build.hpp>
 #include <Omega_h_mesh.hpp>
 #include <pumipic_adjacency.hpp>
@@ -10,19 +12,21 @@
 #include <string>
 namespace o = Omega_h;
 namespace p = pumipic;
-using Particle = p::MemberTypes<p::Vector3d,p::Vector3d,int>;
+using Particle = pumipic::SearchMembers<p::MemberTypes<p::Vector3d,p::Vector3d,int>>;
 using PS = p::ParticleStructure<Particle>;
 
 // Black-box compatibility probe: compile unchanged against each revision.
 // Sentinels expose whether an API overwrites caller-owned output buffers.
 int main(int argc, char** argv) {
   o::Library library(&argc,&argv);
-  if (argc < 3 || argc > 4) return 2;
+  if (argc < 3 || argc > 5) return 2;
   const int dim = std::stoi(argv[1]);
   const std::string api = argv[2];
   if (api != "legacy" && api != "general" && api != "overload") return 2;
   if (api == "overload" && dim != 3) return 2;
-  const bool verify = argc == 4 && std::string(argv[3]) == "--verify";
+  const bool verify = argc >= 4 && std::string(argv[3]) == "--verify";
+  const std::string structure=argc==5?argv[4]:"dps";
+  if(!p::testing::valid_backend(structure))return 2;
   bool valid = true;
   if (dim != 2 && dim != 3) return 2;
   OMEGA_H_CHECK(library.world()->size() == 1);
@@ -72,7 +76,7 @@ int main(int argc, char** argv) {
   PS::kkGidView gids("element_ids",mesh.nelems());
   o::parallel_for(mesh.nelems(),OMEGA_H_LAMBDA(int e){ppe(e)=e==0;gids(e)=e;});
   auto policy=p::TeamPolicyAuto(mesh.nelems(),1);
-  std::unique_ptr<PS> particles(new p::DPS<Particle>(policy,mesh.nelems(),1,ppe,gids));
+  auto particles=p::testing::make_particles<Particle>(structure,policy,mesh.nelems(),1,ppe,gids);
   auto origin=particles->get<0>(); auto destination=particles->get<1>(); auto ids=particles->get<2>();
   o::Write<o::LO> active_slot(1,-1);
   for(int sample=0;sample<8;++sample) {
@@ -86,12 +90,12 @@ int main(int argc, char** argv) {
     p::parallel_for(particles.get(),initialize,"initialize_contract_probe");
     const int slot=o::HostRead<o::LO>(active_slot)[0];
     for(int supplied=0;supplied<2;++supplied) {
-      o::Write<o::LO> elements,faces;
-      o::Write<o::Real> points;
-      if(supplied)elements=o::Write<o::LO>(particles->capacity(),0);
+      p::SearchInteger<Particle> elements,faces;
+      p::SearchPoint<Particle> points;
+      if(supplied)elements=initialized_search_member<0>(particles.get(),0);
       if(supplied || (api!="general" && dim==3)) {
-        faces=o::Write<o::LO>(particles->capacity(),-99);
-        points=o::Write<o::Real>(dim*particles->capacity(),-777.0);
+        faces=initialized_search_member<2>(particles.get(),-99);
+        points=initialized_search_member<5>(particles.get(),-777.0);
       }
       bool found;
       if(api=="general")
@@ -99,16 +103,16 @@ int main(int argc, char** argv) {
       else if(api=="overload")
         found=p::search_mesh<Particle,decltype(origin),decltype(ids)>(mesh,particles.get(),origin,destination,ids,elements,points,faces,20,0);
       else if(dim==2) {
-        if(!supplied)elements=o::Write<o::LO>(particles->capacity(),-1);
+        if(!supplied)elements=initialized_search_member<0>(particles.get(),-1);
         found=p::search_mesh_2d(mesh,particles.get(),origin,destination,ids,elements,20,false);
       } else
         found=p::search_mesh_3d(mesh,particles.get(),origin,destination,ids,elements,points,faces,20,0);
-      const int parent=o::HostRead<o::LO>(elements)[slot];
+      const int parent=search_field_host(elements)[slot];
       int face=-999;
       std::array<double,3> point{{-777,-777,-777}};
-      if(faces.size())face=o::HostRead<o::LO>(faces)[slot];
+      if(faces.size())face=search_field_host(faces)[slot];
       if(points.size()) {
-        const o::HostRead<o::Real> host(points);
+        const auto host=search_field_host(points,dim);
         for(int d=0;d<dim;++d)point[d]=host[dim*slot+d];
       }
       bool contains=false;
@@ -150,7 +154,7 @@ int main(int argc, char** argv) {
         }
       }
       std::printf("CONTRACT_RESULT {\"dim\":%d,\"api\":\"%s\",\"case\":\"%s\",\"supplied\":%d,\"found\":%d,\"parent\":%d,\"contains\":%d,\"face\":%d,\"points_size\":%d,\"faces_size\":%d,\"point\":[%.17g,%.17g,%.17g]}\n",
-          dim,api.c_str(),names[sample],supplied,found,parent,contains,face,points.size(),faces.size(),point[0],point[1],point[2]);
+          dim,api.c_str(),names[sample],supplied,found,parent,contains,face,int(dim*points.size()),int(faces.size()),point[0],point[1],point[2]);
       std::fflush(stdout);
     }
   }

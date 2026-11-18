@@ -120,3 +120,39 @@ Historical contract findings relevant to today's work
   callbacks retain their existing batch execution. Consider an optional device
   callable per-particle hook for custom policies when revisiting the API; no such
   public interface has been introduced in this change.
+
+Phase I storage implementation (separate from the entity-walk phase)
+- SearchMembers<AppMembers> appends five integer fields and two double[3]
+  fields without shifting application member indices. SearchStorage binds native
+  slices; callers and callbacks use (pid) and (pid,component), not flat indexing.
+- The general tracer, legacy wrappers and ParticleTracer use these members.
+  Geometry, adjacency, affine maps and mesh tolerances remain mesh data.
+- Public point output and callback-only crossing coordinates stay distinct to
+  preserve the current disabled-output callback contract. This costs 24 extra
+  bytes/particle in the uniform schema compared with a single point field; do
+  not call that an unavoidable cost of particle storage. Revisit redundancy only
+  in the explicitly deferred Phase III API discussion.
+- ParticleTracer returns read-only borrowed slices and reacquires its workspace
+  after migration. Receiving element numbers come from native particle parents.
+- Completion now uses a backend-aware active-particle predicate reduction.
+  CSR's unvisited capacity is excluded rather than initialized as fake particles.
+  The reduction is also implemented for CabM; current validation matrix covers
+  DPS, CSR and Sell-C-sigma.
+- Search state has no copy-in/copy-out compatibility workspace. Existing backend
+  rebuild/migration routing and communication buffers are transient protocol
+  metadata; they are not retained shadow search fields.
+- Existing geometric expectations and tolerances are unchanged. Tests use
+  tuple indexing and explicit dimension instead of inferring dimension from a
+  flattened point array's length. Legacy wrapper checks run after validating the
+  general result, comparing against the same independent fixture expectations,
+  because both methods now reuse the same particle member fields.
+- Phase II and Phase III are not part of this storage commit. No pushes.
+- Phase I validation: CPU 67/67; CUDA 66/67 excluding the standalone known
+  near-edge diagnostic. The CUDA test_adj_3d failure is exactly the original
+  binary's two movements of particle 20359 (parents 329 and 330). Original and
+  member-backed standalone reproducers match byte-for-byte diagnostics and
+  barycentric values for the first movement. The geometric defect is retained
+  for Phase II; no test is marked WILL_FAIL or given a relaxed expectation.
+- Native backend/migration checks: 24/24 each on CPU and CUDA. Preserved output
+  contracts match 80/80 records on each platform against original binaries.
+  Reports and full logs: build/phase-I-validation and build/phase-I-contract.

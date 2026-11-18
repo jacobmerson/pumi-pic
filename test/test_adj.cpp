@@ -1,3 +1,4 @@
+#include "search_member_readback.hpp"
 #include <Omega_h_file.hpp>
 #include <Omega_h_for.hpp>
 #include <Omega_h_mesh.hpp>
@@ -20,7 +21,7 @@ using p::Vector3d;
    2 = ids
    3 = direction of motion
  */
-typedef p::MemberTypes<Vector3d, Vector3d, int, Vector3d> Particle;
+typedef pumipic::SearchMembers<p::MemberTypes<Vector3d, Vector3d, int, Vector3d>> Particle;
 typedef p::ParticleStructure<Particle> PS;
 typedef Kokkos::DefaultExecutionSpace ExeSpace;
 
@@ -562,7 +563,7 @@ void push_ptcls(PS* ptcls, o::Real distance) {
 }
 
 //Tests the particle is within its parent element and then sets the particle coordinates to the target position
-bool test_parent_elements(o::Mesh mesh, PS* ptcls, o::Write<o::LO> elem_ids, const o::Real tol) {
+bool test_parent_elements(o::Mesh mesh, PS* ptcls, pumipic::SearchInteger<Particle> elem_ids, const o::Real tol) {
   // Validate independently: recovery in the tracer must not repair an
   // incorrect result before the test gets a chance to detect it.
   auto cur = ptcls->get<0>();
@@ -572,15 +573,15 @@ bool test_parent_elements(o::Mesh mesh, PS* ptcls, o::Write<o::LO> elem_ids, con
   const int dim = mesh.dim();
   o::Write<o::LO> failures(1, 0);
   auto check_parent = PS_LAMBDA(const int initial_parent, const int pid, const bool mask) {
-    if (!mask || elem_ids[pid] == -1) return;
+    if (!mask || elem_ids(pid) == -1) return;
     bool inside;
     if (dim == 2) {
-      auto verts = o::gather_verts<3>(vertices, elem_ids[pid]);
+      auto verts = o::gather_verts<3>(vertices, elem_ids(pid));
       auto bcc = o::barycentric_from_global<2, 2>(p::makeVector2(pid, tgt),
           o::gather_vectors<3, 2>(coords, verts));
       inside = p::all_positive(bcc, tol);
     } else {
-      auto verts = o::gather_verts<4>(vertices, elem_ids[pid]);
+      auto verts = o::gather_verts<4>(vertices, elem_ids(pid));
       auto bcc = o::barycentric_from_global<3, 3>(p::makeVector3(pid, tgt),
           o::gather_vectors<4, 3>(coords, verts));
       inside = p::all_positive(bcc, tol);
@@ -590,7 +591,7 @@ bool test_parent_elements(o::Mesh mesh, PS* ptcls, o::Write<o::LO> elem_ids, con
       if (previous < 4)
         printf("[ERROR] Destination outside reported parent: particle %d initial_parent %d reported_parent %d "
                "origin %.17g %.17g %.17g target %.17g %.17g %.17g\n",
-               pid, initial_parent, elem_ids[pid], cur(pid,0), cur(pid,1), cur(pid,2),
+               pid, initial_parent, elem_ids(pid), cur(pid,0), cur(pid,1), cur(pid,2),
                tgt(pid,0), tgt(pid,1), tgt(pid,2));
     }
   };
@@ -611,12 +612,12 @@ bool test_parent_elements(o::Mesh mesh, PS* ptcls, o::Write<o::LO> elem_ids, con
 //Checks particles that did not intersect the wall are within the mesh still
 //Assumes the plate or cube mesh are used
 template <int DIM>
-bool check_inside_bbox(o::Mesh mesh, PS* ptcls, o::Write<o::LO> xFaces, const o::Real tol) {
+bool check_inside_bbox(o::Mesh mesh, PS* ptcls, pumipic::SearchInteger<Particle> xFaces, const o::Real tol) {
   auto box = o::get_bounding_box<DIM>(&mesh);
   auto x_ps_tgt = ptcls->get<1>();
   o::Write<o::LO> failures(1,0);
   auto checkInteriors = PS_LAMBDA(const o::LO elm, const o::LO ptcl, const bool mask) {
-    const o::LO face = xFaces[ptcl];
+    const o::LO face = xFaces(ptcl);
     const o::Vector<3> ptcl_pos = makeVector3(ptcl, x_ps_tgt);
     if (mask && face == -1) {
       bool fail = false;
@@ -649,26 +650,26 @@ OMEGA_H_INLINE bool check_point_on_edge(const o::Few<o::Vector<2>, 2> verts, con
 }
 
 //3D test of intersection point within the intersection face
-bool check_intersections_3d(o::Mesh mesh, PS* ptcls, o::Write<o::LO> elem_ids,
-                            o::Write<o::LO> intersection_faces, o::Write<o::Real> x_points, const o::Real tol) {
+bool check_intersections_3d(o::Mesh mesh, PS* ptcls, pumipic::SearchInteger<Particle> elem_ids,
+                            pumipic::SearchInteger<Particle> intersection_faces, pumipic::SearchPoint<Particle> x_points, const o::Real tol) {
   o::Write<o::LO> failures(1,0);
   const auto face_verts =  mesh.ask_verts_of(2);
   const auto coords = mesh.coords();
   auto checkIntersections3d = PS_LAMBDA(const o::LO elm, const o::LO ptcl, const bool mask) {
-    const o::LO face = intersection_faces[ptcl];
+    const o::LO face = intersection_faces(ptcl);
     if (mask && face != -1) {
       //check intersection point is in the intersection face
       const auto fv2v = o::gather_verts<3>(face_verts, face);
       const auto abc = o::gather_vectors<3, 3>(coords, fv2v);
       Omega_h::Vector<3> xpoint = o::zero_vector<3>();
       for (int i =0; i < 3; ++i)
-        xpoint[i] = x_points[3 * ptcl + i];
+        xpoint[i] = x_points(ptcl,i);
       Omega_h::Vector<3> bcc;
       bool pass = p::find_barycentric_tri_simple(abc, xpoint, bcc);
       if(pass && !p::all_positive(bcc, tol)) {
         Kokkos::atomic_add(&(failures[0]),1);
         printf("[ERROR] Particle intersected with model boundary outside the intersection face!\n"
-               "  Initial Element: %d  New Element %d\n  BCC: %.15f %.15f %.15f\n", elm, elem_ids[ptcl],
+               "  Initial Element: %d  New Element %d\n  BCC: %.15f %.15f %.15f\n", elm, elem_ids(ptcl),
                bcc[0], bcc[1], bcc[2]);
       }
     }
@@ -679,19 +680,19 @@ bool check_intersections_3d(o::Mesh mesh, PS* ptcls, o::Write<o::LO> elem_ids,
 }
 
 //2D test of intersection point within the intersection edge
-bool check_intersections_2d(o::Mesh mesh, PS* ptcls, o::Write<o::LO> intersection_faces, o::Write<o::Real> x_points, const o::Real tol) {
+bool check_intersections_2d(o::Mesh mesh, PS* ptcls, pumipic::SearchInteger<Particle> intersection_faces, pumipic::SearchPoint<Particle> x_points, const o::Real tol) {
   o::Write<o::LO> failures(1,0);
   const auto edge_verts =  mesh.ask_verts_of(1);
   const auto coords = mesh.coords();
   auto checkIntersections2d = PS_LAMBDA(const o::LO elm, const o::LO ptcl, const bool mask) {
-    const o::LO edge = intersection_faces[ptcl];
+    const o::LO edge = intersection_faces(ptcl);
     if (mask && edge != -1) {
       //check intersection point is in the intersection face
       const auto ev2v = o::gather_verts<2>(edge_verts, edge);
       const auto abc = o::gather_vectors<2, 2>(coords, ev2v);
       Omega_h::Vector<2> xpoint = o::zero_vector<2>();
       for (int i =0; i < 2; ++i)
-        xpoint[i] = x_points[2 * ptcl + i];
+        xpoint[i] = x_points(ptcl,i);
       if (!check_point_on_edge(abc, xpoint, tol, ptcl)) {
         Kokkos::atomic_add(&(failures[0]),1);
         printf("[ERROR] Particle intersected with model boundary outside the intersection edge!\n");
@@ -706,8 +707,8 @@ bool check_intersections_2d(o::Mesh mesh, PS* ptcls, o::Write<o::LO> intersectio
 //Tests particles that hit the wall if the intersection points are correct/valid
 //Also calls check_inside_bbox to check particles that did not find a wall intersection to ensure they are in the mesh
 template <int DIM>
-bool test_wall_intersections(o::Mesh mesh, PS* ptcls, o::Write<o::LO> elem_ids, o::Write<o::LO> intersection_faces,
-                             o::Write<o::Real> x_points, const o::Real tol) {
+bool test_wall_intersections(o::Mesh mesh, PS* ptcls, pumipic::SearchInteger<Particle> elem_ids, pumipic::SearchInteger<Particle> intersection_faces,
+                             pumipic::SearchPoint<Particle> x_points, const o::Real tol) {
   bool fail = false;
   o::Write<o::LO> failures(1,0);
   auto bb = o::get_bounding_box<DIM>(&mesh);
@@ -724,8 +725,8 @@ bool test_wall_intersections(o::Mesh mesh, PS* ptcls, o::Write<o::LO> elem_ids, 
   auto x_ps_orig = ptcls->get<0>();
   auto x_ps_tgt = ptcls->get<1>();
   auto checkIntersections = PS_LAMBDA(const o::LO elm, const o::LO ptcl, const bool mask) {
-    const o::LO face = intersection_faces[ptcl];
-    const o::LO searchElm = elem_ids[ptcl];
+    const o::LO face = intersection_faces(ptcl);
+    const o::LO searchElm = elem_ids(ptcl);
     if (mask && face != -1) {
       //Check the intersection point is along the particle path [norm(C-A) = norm(B-A)]
       Omega_h::Vector<DIM> xpoint = o::zero_vector<DIM>();
@@ -734,7 +735,7 @@ bool test_wall_intersections(o::Mesh mesh, PS* ptcls, o::Write<o::LO> elem_ids, 
       for (int i =0; i < DIM; ++i) {
         orig[i] = x_ps_orig(ptcl, i);
         tgt[i] = x_ps_tgt(ptcl, i);
-        xpoint[i] = x_points[DIM * ptcl + i];
+        xpoint[i] = x_points(ptcl,i);
       }
       const o::Vector<DIM> dir = o::normalize(tgt - orig);
       const o::Vector<DIM> dir2 = o::normalize(xpoint - orig);
@@ -778,9 +779,9 @@ bool testParentSearch(o::Mesh mesh, PS* ptcls, const o::Real tol) {
   auto cur = ptcls->get<0>();
   auto tgt = ptcls->get<1>();
   auto pids = ptcls->get<2>();
-  o::Write<o::LO> elem_ids;
-  o::Write<o::LO> xFaces;
-  o::Write<o::Real> xPoints;
+  pumipic::SearchInteger<Particle> elem_ids;
+  pumipic::SearchInteger<Particle> xFaces;
+  pumipic::SearchPoint<Particle> xPoints;
   fail |= !p::search_mesh(mesh, ptcls, cur, tgt, pids, elem_ids, false, xFaces, xPoints);
 
   //Test search worked
@@ -820,15 +821,14 @@ bool test_edge_parent_search(o::Mesh mesh, PS* ptcls, const o::Real tol) {
   return testParentSearch(mesh, ptcls, tol);
 }
 
-void reflect_intersections(PS* ptcls, o::Write<o::LO> xFaces, o::Write<o::Real> xPoints) {
+void reflect_intersections(PS* ptcls, pumipic::SearchInteger<Particle> xFaces, pumipic::SearchPoint<Particle> xPoints,int dim) {
   auto tgt = ptcls->get<1>();
   auto dir = ptcls->get<3>();
-  int dim = xPoints.size() / ptcls->capacity();
   auto reflectParticles = PS_LAMBDA(const o::LO elm, const o::LO ptcl, const bool mask) {
-    o::LO face = xFaces[ptcl];
+    o::LO face = xFaces(ptcl);
     if (mask && face != -1) {
       for (int i = 0; i < dim; ++i) {
-        tgt(ptcl, i) =  xPoints[ptcl*dim + i];
+        tgt(ptcl, i) =  xPoints(ptcl,i);
         dir(ptcl, i) *= -1;
       }
     }
@@ -836,11 +836,11 @@ void reflect_intersections(PS* ptcls, o::Write<o::LO> xFaces, o::Write<o::Real> 
   p::parallel_for(ptcls, reflectParticles, "reflectParticles");
 }
 
-void delete_intersections(PS* ptcls, o::Write<o::LO> elem_ids, o::Write<o::LO> xFaces) {
+void delete_intersections(PS* ptcls, pumipic::SearchInteger<Particle> elem_ids, pumipic::SearchInteger<Particle> xFaces) {
   auto deleteIntersections = PS_LAMBDA(const o::LO elm, const o::LO ptcl, const bool mask) {
-    o::LO face = xFaces[ptcl];
+    o::LO face = xFaces(ptcl);
     if (mask && face != -1) {
-      elem_ids[ptcl] = -1;
+      elem_ids(ptcl) = -1;
     }
   };
   p::parallel_for(ptcls, deleteIntersections, "deleteIntersections");
@@ -849,19 +849,19 @@ void delete_intersections(PS* ptcls, o::Write<o::LO> elem_ids, o::Write<o::LO> x
 
 struct StopAtBoundary {
   template <typename Origin, typename Target>
-  void operator()(o::Mesh&, PS* particles, o::Write<o::LO>& parents,
-                  o::Write<o::LO>& next_elements, o::Write<o::LO>& boundary_faces,
-                  o::Write<o::LO>& last_exits, o::Write<o::Real>&,
-                  o::Write<o::LO>& finished, Origin, Target) const {
+  void operator()(o::Mesh&, PS* particles, pumipic::SearchInteger<Particle>& parents,
+                  pumipic::SearchInteger<Particle>& next_elements, pumipic::SearchInteger<Particle>& boundary_faces,
+                  pumipic::SearchInteger<Particle>& last_exits, pumipic::SearchPoint<Particle>&,
+                  pumipic::SearchInteger<Particle>& finished, Origin, Target) const {
     auto advance = PS_LAMBDA(const int, const int pid, const bool mask) {
-      if (!mask || finished[pid]) return;
-      const bool at_destination = last_exits[pid] == -1;
-      const bool at_boundary = !at_destination && next_elements[pid] == -1;
-      if (at_boundary) boundary_faces[pid] = last_exits[pid];
+      if (!mask || finished(pid)) return;
+      const bool at_destination = last_exits(pid) == -1;
+      const bool at_boundary = !at_destination && next_elements(pid) == -1;
+      if (at_boundary) boundary_faces(pid) = last_exits(pid);
       if (at_destination || at_boundary)
-        finished[pid] = 1;
+        finished(pid) = 1;
       else
-        parents[pid] = next_elements[pid];
+        parents(pid) = next_elements(pid);
     };
     p::parallel_for(particles, advance, "stop_at_boundary");
   }
@@ -870,12 +870,12 @@ struct StopAtBoundary {
 // Reflection needs the element adjoining the boundary so the next segment can
 // start there. The default removal handler instead returns parent -1 on exit.
 // Use the general tracer's callback to stop at the boundary without removal.
-bool search_to_boundary(o::Mesh& mesh, PS* particles, o::Write<o::LO>& elements,
-                        o::Write<o::LO>& faces, o::Write<o::Real>& points) {
+bool search_to_boundary(o::Mesh& mesh, PS* particles, pumipic::SearchInteger<Particle>& elements,
+                        pumipic::SearchInteger<Particle>& faces, pumipic::SearchPoint<Particle>& points) {
   auto origin = particles->get<0>();
   auto target = particles->get<1>();
   auto ids = particles->get<2>();
-  o::Write<o::LO> next, exits, done;
+  pumipic::SearchInteger<Particle> next, exits, done;
   auto measures = measure_elements_real(&mesh);
   StopAtBoundary stop;
   return p::trace_particle_through_mesh(mesh, particles, origin, target, ids,
@@ -896,9 +896,9 @@ bool test_intersection_search(o::Mesh mesh, PS* ptcls, const o::Real tol) {
   auto cur = ptcls->get<0>();
   auto tgt = ptcls->get<1>();
   auto pids = ptcls->get<2>();
-  o::Write<o::LO> elem_ids;
-  o::Write<o::LO> xFaces;
-  o::Write<o::Real> xPoints;
+  pumipic::SearchInteger<Particle> elem_ids;
+  pumipic::SearchInteger<Particle> xFaces;
+  pumipic::SearchPoint<Particle> xPoints;
   fail |= !search_to_boundary(mesh, ptcls, elem_ids, xFaces, xPoints);
 
   //Test wall intersections
@@ -909,7 +909,7 @@ bool test_intersection_search(o::Mesh mesh, PS* ptcls, const o::Real tol) {
     fail |= test_wall_intersections<3>(mesh, ptcls, elem_ids, xFaces, xPoints, tol);
 
   //Deal with intersections by reflection
-  reflect_intersections(ptcls, xFaces, xPoints);
+  reflect_intersections(ptcls,xFaces,xPoints,mesh.dim());
   
   //Test search worked
   fprintf(stderr, "  Testing resulting parent elements\n");

@@ -1,3 +1,4 @@
+#include "search_member_readback.hpp"
 #include <ppAssert.h>
 //
 // Created by Fuad Hasan on 2/25/25.
@@ -28,7 +29,7 @@ namespace o = Omega_h;
 namespace p = pumipic;
 namespace ps = particle_structs;
 
-typedef MemberTypes<Vector3d, Vector3d, int> Particle;
+typedef pumipic::SearchMembers<MemberTypes<Vector3d, Vector3d, int>> Particle;
 typedef ps::ParticleStructure<Particle> PS;
 typedef Kokkos::DefaultExecutionSpace ExeSpace;
 
@@ -174,10 +175,10 @@ int main(int argc, char* argv[]){
     pumipic::parallel_for(ptcls, set_particle_path, "set_particle_path");
 
     // -------------------------------------- Particle Movement Set up Done --------------------------------------//
-    auto elem_ids = Omega_h::Write<Omega_h::LO> (0, "elem ids");
+    pumipic::SearchInteger<Particle> elem_ids;
     bool requireIntersection = true;
-    auto interFaces = Omega_h::Write<Omega_h::LO> (0, "inter faces");
-    auto interPoints = Omega_h::Write<Omega_h::Real> (0, "inter points");
+    pumipic::SearchInteger<Particle> interFaces;
+    pumipic::SearchPoint<Particle> interPoints;
 
     bool success = pumipic::search_mesh(mesh, ptcls, particle_orig, particle_dest, particle_id, elem_ids, requireIntersection, interFaces, interPoints, 100, 1);
     if (!success) {
@@ -187,51 +188,14 @@ int main(int argc, char* argv[]){
     }
 
 
-    // Exercise the compatibility APIs on stationary, interior, and leaking
-    // trajectories. Legacy boundary outputs remain untouched for non-exits;
-    // this differs deliberately from the general API's destination outputs.
-    Kokkos::View<o::Real*[3], ExeSpace> origin_view("origin_view", ptcls->capacity());
-    auto copy_origin = PS_LAMBDA(const int, const int pid, const bool mask) {
-      if (mask)
-        for (int d = 0; d < 3; ++d) origin_view(pid, d) = particle_orig(pid, d);
-    };
-    p::parallel_for(ptcls, copy_origin, "copy_origin_view");
-    for (int api = 0; api < 2; ++api) {
-      o::Write<o::LO> legacy_elements;
-      o::Write<o::LO> legacy_faces(ptcls->capacity(), -99);
-      o::Write<o::Real> legacy_points(3*ptcls->capacity(), -777.0);
-      bool legacy_success;
-      if (api == 0)
-        legacy_success = p::search_mesh_3d(mesh, ptcls, origin_view, particle_dest,
-            particle_id, legacy_elements, legacy_points, legacy_faces, 100);
-      else
-        legacy_success = p::search_mesh<Particle, decltype(particle_orig), decltype(particle_id)>(
-            mesh, ptcls, particle_orig, particle_dest,
-            particle_id, legacy_elements, legacy_points, legacy_faces, 100);
-      PS_ALWAYS_ASSERT(legacy_success);
-      auto compare = PS_LAMBDA(const int, const int pid, const bool mask) {
-        if (!mask) return;
-        PS_ALWAYS_ASSERT(legacy_elements[pid] == elem_ids[pid]);
-        if (legacy_elements[pid] == -1) {
-          PS_ALWAYS_ASSERT(legacy_faces[pid] == interFaces[pid]);
-          for (int d = 0; d < 3; ++d)
-            PS_ALWAYS_ASSERT(p::almost_equal(legacy_points[3*pid+d], interPoints[3*pid+d], 1e-10));
-        } else {
-          PS_ALWAYS_ASSERT(legacy_faces[pid] == -99);
-          for (int d = 0; d < 3; ++d) PS_ALWAYS_ASSERT(legacy_points[3*pid+d] == -777.0);
-        }
-      };
-      p::parallel_for(ptcls, compare, "compare_legacy_search");
-    }
-
     // ----------------------------------- Check Results -----------------------------------//
     // check sizes
     PS_ALWAYS_ASSERT_PRINTF(elem_ids.size() == ptcls->capacity(), "elem_ids size %d != ptcls capacity %d\n",
                          elem_ids.size(), ptcls->capacity());
     PS_ALWAYS_ASSERT_PRINTF(interFaces.size() == ptcls->capacity(), "interFaces size %d != ptcls capacity %d\n",
                          interFaces.size(), ptcls->capacity());
-    PS_ALWAYS_ASSERT_PRINTF(interPoints.size() == 3*ptcls->capacity(), "interPoints size %d != 3 x ptcls capacity %d\n",
-                         interPoints.size(), 3*ptcls->capacity());
+    PS_ALWAYS_ASSERT_PRINTF(interPoints.size() == ptcls->capacity(), "interPoints tuples %zu != capacity %d\n",
+                         interPoints.size(), ptcls->capacity());
 
     Omega_h::Few<Omega_h::LO, 5> expected_elem_ids = {0, 0, 3, -1, -1};
     Omega_h::Few<Omega_h::LO, 5> expected_interFaces = {-1, -1, -1, 1, 0};
@@ -244,26 +208,65 @@ int main(int argc, char* argv[]){
     auto check_search_results = PS_LAMBDA(const auto e, const auto pid, const auto mask) {
         if (mask > 0) {
         printf("\tPid %d: elem_id (%2d, %2d), interFace (%2d, %2d), interPoint ([% .10f, % .10f, % .10f],[% .10f, % .10f, % .10f])\n",
-                   pid, elem_ids[pid], expected_elem_ids[pid], interFaces[pid], expected_interFaces[pid],
-                   interPoints[3*pid], interPoints[3*pid+1], interPoints[3*pid+2],
+                   pid, elem_ids(pid), expected_elem_ids[pid], interFaces(pid), expected_interFaces[pid],
+                   interPoints(pid,0), interPoints(pid,1), interPoints(pid,2),
                    expected_interPoints[pid][0], expected_interPoints[pid][1], expected_interPoints[pid][2]);
 
-        PS_ALWAYS_ASSERT_PRINTF(elem_ids[pid] == expected_elem_ids[pid], "Particle %d: Expected elem_id %d != found elem_id %d\n",
-                             pid, expected_elem_ids[pid], elem_ids[pid]);
-        PS_ALWAYS_ASSERT_PRINTF(interFaces[pid] == expected_interFaces[pid], "Particle %d: Expected interFace %d != found interFace %d\n",
-                             pid, expected_interFaces[pid], interFaces[pid]);
-        PS_ALWAYS_ASSERT_PRINTF(is_close_d(interPoints[3*pid], expected_interPoints[pid][0], 1e-10),
+        PS_ALWAYS_ASSERT_PRINTF(elem_ids(pid) == expected_elem_ids[pid], "Particle %d: Expected elem_id %d != found elem_id %d\n",
+                             pid, expected_elem_ids[pid], elem_ids(pid));
+        PS_ALWAYS_ASSERT_PRINTF(interFaces(pid) == expected_interFaces[pid], "Particle %d: Expected interFace %d != found interFace %d\n",
+                             pid, expected_interFaces[pid], interFaces(pid));
+        PS_ALWAYS_ASSERT_PRINTF(is_close_d(interPoints(pid,0), expected_interPoints[pid][0], 1e-10),
                              "Particle %d: Expected interPoint x %f != found interPoint x %f\n",
-                             pid, expected_interPoints[pid][0], interPoints[3*pid]);
-        PS_ALWAYS_ASSERT_PRINTF(is_close_d(interPoints[3*pid+1], expected_interPoints[pid][1], 1e-10),
+                             pid, expected_interPoints[pid][0], interPoints(pid,0));
+        PS_ALWAYS_ASSERT_PRINTF(is_close_d(interPoints(pid,1), expected_interPoints[pid][1], 1e-10),
                              "Particle %d: Expected interPoint y %f != found interPoint y %f\n",
-                             pid, expected_interPoints[pid][1], interPoints[3*pid+1]);
-        PS_ALWAYS_ASSERT_PRINTF(is_close_d(interPoints[3*pid+2], expected_interPoints[pid][2], 1e-10),
+                             pid, expected_interPoints[pid][1], interPoints(pid,1));
+        PS_ALWAYS_ASSERT_PRINTF(is_close_d(interPoints(pid,2), expected_interPoints[pid][2], 1e-10),
                              "Particle %d: Expected interPoint z %f != found interPoint z %f\n",
-                             pid, expected_interPoints[pid][2], interPoints[3*pid+2]);
+                             pid, expected_interPoints[pid][2], interPoints(pid,2));
         }
     };
     pumipic::parallel_for(ptcls, check_search_results, "check_search_results");
+
+    // Exercise the compatibility APIs on stationary, interior, and leaking
+    // trajectories. Legacy boundary outputs remain untouched for non-exits;
+    // this differs deliberately from the general API's destination outputs.
+    Kokkos::View<o::Real*[3], ExeSpace> origin_view("origin_view", ptcls->capacity());
+    auto copy_origin = PS_LAMBDA(const int, const int pid, const bool mask) {
+      if (mask)
+        for (int d = 0; d < 3; ++d) origin_view(pid, d) = particle_orig(pid, d);
+    };
+    p::parallel_for(ptcls, copy_origin, "copy_origin_view");
+    for (int api = 0; api < 2; ++api) {
+      pumipic::SearchInteger<Particle> legacy_elements;
+      auto legacy_faces=initialized_search_member<2>(ptcls,-99);
+      auto legacy_points=initialized_search_member<5>(ptcls,-777.0);
+      bool legacy_success;
+      if (api == 0)
+        legacy_success = p::search_mesh_3d(mesh, ptcls, origin_view, particle_dest,
+            particle_id, legacy_elements, legacy_points, legacy_faces, 100);
+      else
+        legacy_success = p::search_mesh<Particle, decltype(particle_orig), decltype(particle_id)>(
+            mesh, ptcls, particle_orig, particle_dest,
+            particle_id, legacy_elements, legacy_points, legacy_faces, 100);
+      PS_ALWAYS_ASSERT(legacy_success);
+      auto compare = PS_LAMBDA(const int, const int pid, const bool mask) {
+        if (!mask) return;
+        PS_ALWAYS_ASSERT(legacy_elements(pid) == expected_elem_ids[pid]);
+        if (legacy_elements(pid) == -1) {
+          PS_ALWAYS_ASSERT(legacy_faces(pid) == expected_interFaces[pid]);
+          for (int d = 0; d < 3; ++d)
+            PS_ALWAYS_ASSERT(p::almost_equal(legacy_points(pid,d), expected_interPoints[pid][d], 1e-10));
+        } else {
+          PS_ALWAYS_ASSERT(legacy_faces(pid) == -99);
+          for (int d = 0; d < 3; ++d) PS_ALWAYS_ASSERT(legacy_points(pid,d) == -777.0);
+        }
+      };
+      p::parallel_for(ptcls, compare, "compare_legacy_search");
+    }
+
+
     printf("\n============================ Search Results are Correct =================================\n");
 
 
