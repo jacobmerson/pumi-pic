@@ -1,3 +1,5 @@
 mpi_test(viewComm_1 1 ./ViewCommTests)
 mpi_test(viewComm_2 2 ./ViewCommTests)
 mpi_test(viewComm_4 4 ./ViewCommTests)
+mpi_test(viewCopy_1 1 ./ViewCopyTests)
+set_tests_properties(viewCopy_1 PROPERTIES LABELS "support;regression")

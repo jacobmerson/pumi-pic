@@ -81,6 +81,8 @@ pumipic_export_lib(support "${HEADERS}")
 if(IS_TESTING)
   add_executable(ViewCommTests ViewComm_test.cpp)
   target_link_libraries(ViewCommTests support)
+  add_executable(ViewCopyTests ViewCopy_test.cpp)
+  target_link_libraries(ViewCopyTests support)
   include(testing.cmake)
 endif()
 

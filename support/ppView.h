@@ -83,7 +83,7 @@ namespace pumipic {
                              View<Type*, Space> src, int src_index) {
       for (int i = 0; i < N; ++i)
         for (int j = 0; j < M; ++j)
-          src(src_index, i, j) = dst(dst_index, i, j);
+          dst(dst_index, i, j) = src(src_index, i, j);
     }
   };
   template <class T, typename Space, int N, int M, int P>
