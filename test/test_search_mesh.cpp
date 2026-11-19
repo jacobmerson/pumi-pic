@@ -232,19 +232,13 @@ int main(int argc, char* argv[]){
     // Exercise the compatibility APIs on stationary, interior, and leaking
     // trajectories. Legacy boundary outputs remain untouched for non-exits;
     // this differs deliberately from the general API's destination outputs.
-    Kokkos::View<o::Real*[3], ExeSpace> origin_view("origin_view", ptcls->capacity());
-    auto copy_origin = PS_LAMBDA(const int, const int pid, const bool mask) {
-      if (mask)
-        for (int d = 0; d < 3; ++d) origin_view(pid, d) = particle_orig(pid, d);
-    };
-    p::parallel_for(ptcls, copy_origin, "copy_origin_view");
     for (int api = 0; api < 2; ++api) {
       pumipic::SearchInteger<Particle> legacy_elements;
       auto legacy_faces=initialized_search_member<2>(ptcls,-99);
       auto legacy_points=initialized_search_member<5>(ptcls,-777.0);
       bool legacy_success;
       if (api == 0)
-        legacy_success = p::search_mesh_3d(mesh, ptcls, origin_view, particle_dest,
+        legacy_success = p::search_mesh_3d(mesh, ptcls, particle_orig, particle_dest,
             particle_id, legacy_elements, legacy_points, legacy_faces, 100);
       else
         legacy_success = p::search_mesh<Particle, decltype(particle_orig), decltype(particle_id)>(

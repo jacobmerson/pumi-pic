@@ -78,7 +78,20 @@ target_include_directories(particleStructs INTERFACE
 
 if (ENABLE_CABANA)
    target_compile_definitions(particleStructs INTERFACE -DPP_ENABLE_CAB)
-
+   set(pumipic_CABANA_VECTOR_LENGTH "" CACHE STRING
+       "Cabana particle block length; empty uses the execution-space default")
+   if (NOT "${pumipic_CABANA_VECTOR_LENGTH}" STREQUAL "")
+     if (NOT "${pumipic_CABANA_VECTOR_LENGTH}" MATCHES "^[1-9][0-9]*$")
+       message(FATAL_ERROR "pumipic_CABANA_VECTOR_LENGTH must be a positive power of two")
+     endif()
+     math(EXPR vector_length_remainder
+         "${pumipic_CABANA_VECTOR_LENGTH} & (${pumipic_CABANA_VECTOR_LENGTH} - 1)")
+     if (NOT vector_length_remainder EQUAL 0)
+       message(FATAL_ERROR "pumipic_CABANA_VECTOR_LENGTH must be a positive power of two")
+     endif()
+     target_compile_definitions(particleStructs INTERFACE
+         PUMIPIC_CABANA_VECTOR_LENGTH=${pumipic_CABANA_VECTOR_LENGTH})
+   endif()
 endif()
 
 pumipic_export_lib(particleStructs "${HEADERS}")

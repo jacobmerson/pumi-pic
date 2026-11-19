@@ -9,8 +9,10 @@
 
 namespace p=pumipic;
 namespace o=Omega_h;
-using Particle=p::SearchMembers<p::MemberTypes<p::Vector3d,p::Vector3d,int>>;
+using Particle=p::SearchMembers<p::MemberTypes<p::Vector3d,p::Vector3d,int,double[2][3]>>;
 using PS=p::ParticleStructure<Particle>;
+static_assert(p::IsParticleSegment<PS::Slice<0>>::value,"Particle getters return segments");
+static_assert(!p::IsParticleSegment<o::Write<o::Real>>::value,"Arrays are not particle segments");
 static_assert(!std::is_assignable<decltype(std::declval<p::ReadOnlySearchField<p::SearchInteger<Particle>>>()(0)),int>::value,
     "Tracer results must remain read-only");
 
@@ -25,12 +27,23 @@ void label_native_members(Backend& backend) {
   const auto done=backend.template native_member<first+4>();
   const auto points=backend.template native_member<first+5>();
   const auto crossings=backend.template native_member<first+6>();
+  const auto tensor=backend.template native_member<3>();
+  const auto reference_tensor=static_cast<typename Backend::structure_type*>(&backend)->template get<3>();
+  static_assert(p::IsParticleSegment<std::decay_t<decltype(ids)>>::value,
+      "Native getters must return segments, not arrays or raw Cabana slices");
+  static_assert(std::is_trivially_copyable<std::decay_t<decltype(ids)>>::value&&
+      std::is_trivially_copyable<std::decay_t<decltype(points)>>::value,
+      "Native segment copies must not copy owning views or reference counters");
   auto label=PS_LAMBDA(int,int pid,bool mask){
     if(!mask)return;
     const int id=ids(pid);
     elements(pid)=id%3;next(pid)=id+100;faces(pid)=id+200;
     exits(pid)=id+300;done(pid)=id%2;
     for(int d=0;d<3;++d){points(pid,d)=8.0*id+d;crossings(pid,d)=-8.0*id-d;}
+    for(int a=0;a<2;++a)for(int b=0;b<3;++b){
+      tensor(pid,a,b)=16.0*id+4*a+b;
+      PS_ALWAYS_ASSERT(reference_tensor(pid,a,b)==16.0*id+4*a+b);
+    }
   };
   backend.parallel_for(label,"label_all_native_search_members");
 }
@@ -38,6 +51,7 @@ void label_native_members(Backend& backend) {
 o::HostRead<o::GO> validate(PS* particles) {
   const p::SearchStorage<Particle> state(particles);
   const auto ids=particles->get<2>();
+  const auto tensor=particles->get<3>();
   o::Write<o::GO> totals(4,0);
   auto check=PS_LAMBDA(int parent,int pid,bool mask){
     if(!mask)return;
@@ -51,6 +65,8 @@ o::HostRead<o::GO> validate(PS* particles) {
       PS_ALWAYS_ASSERT(state.point(pid,d)==8.0*id+d);
       PS_ALWAYS_ASSERT(state.crossing(pid,d)==-8.0*id-d);
     }
+    for(int a=0;a<2;++a)for(int b=0;b<3;++b)
+      PS_ALWAYS_ASSERT(tensor(pid,a,b)==16.0*id+4*a+b);
     Kokkos::atomic_add(&totals[0],o::GO(1));
     Kokkos::atomic_add(&totals[1],o::GO(id));
     Kokkos::atomic_add(&totals[2],o::GO(id)*id);
@@ -66,7 +82,7 @@ o::HostRead<o::GO> validate(PS* particles) {
 
 int main(int argc,char** argv) {
   o::Library library(&argc,&argv);
-  if(argc!=3)return 2;
+  if(argc!=3&&argc!=4)return 2;
   const int dim=std::stoi(argv[1]);const std::string backend=argv[2];
   if((dim!=2&&dim!=3)||!p::testing::valid_backend(backend))return 2;
   const int rank=library.world()->rank(),ranks=library.world()->size();
@@ -97,15 +113,24 @@ int main(int argc,char** argv) {
   auto contained=PS_LAMBDA(int e,int pid,bool mask){if(mask)PS_ALWAYS_ASSERT(elements(pid)==e&&faces(pid)==-1);};
   p::parallel_for(particles.get(),contained,"verify_contained_member_search");
 
-  // A view-backed input Segment remains supported with Cabana particle members.
-  typename decltype(origin)::ViewType external_values("external_origins",particles->capacity());
-  decltype(origin) external_origin(external_values);
-  auto copy_origin=PS_LAMBDA(int,int pid,bool mask){
-    if(mask)for(int d=0;d<3;++d)external_origin(pid,d)=origin(pid,d);
-  };
-  p::parallel_for(particles.get(),copy_origin,"prepare_mixed_storage_search");
-  PS_ALWAYS_ASSERT(p::search_mesh(mesh,particles.get(),external_origin,target,ids,elements,true,faces,points,100,0));
-  p::parallel_for(particles.get(),contained,"verify_mixed_storage_search");
+  if(argc==4){
+    const std::string failure=argv[3];
+    if(failure=="external-origin"||failure=="external-destination"){
+      // Intentionally invalid input: wrapping an external allocation in a
+      // Segment must not bypass the particle-structure ownership check.
+      typename decltype(origin)::ViewType values("unowned_positions",particles->capacity());
+      decltype(origin) external(values);
+      if(failure=="external-origin")origin=external;
+      else target=external;
+      p::search_mesh(mesh,particles.get(),origin,target,ids,elements,true,faces,points,100,0);
+    }else if(failure=="foreign-origin"||failure=="foreign-state"){
+      auto foreign=p::testing::make_particles<Particle>(backend,policy,ne,count,ppe,gids);
+      if(failure=="foreign-origin")origin=foreign->template get<0>();
+      else elements=p::SearchStorage<Particle>(foreign.get()).element;
+      p::search_mesh(mesh,particles.get(),origin,target,ids,elements,true,faces,points,100,0);
+    }else return 2;
+    PS_ALWAYS_ASSERT(false); // The search must reject the field before a kernel.
+  }
 
   auto state=p::SearchStorage<Particle>(particles.get());
   p::with_backend(particles.get(),[](auto& backend){label_native_members(backend);});

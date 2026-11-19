@@ -47,9 +47,17 @@ public:
   explicit ReadOnlySearchField(Slice field):field_(field){}
   PP_INLINE std::size_t size() const {return field_.size();}
   PP_INLINE bool isAllocated() const {return field_.isAllocated();}
+  bool belongs_to(const void* owner) const {return field_.belongs_to(owner);}
+  template<bool Cabana> auto native_segment() const {
+    auto field=field_.template native_segment<Cabana>();
+    return ReadOnlySearchField<decltype(field)>(field);
+  }
   template<class... Indices>
   PP_INLINE const Base& operator()(Indices... indices) const {return field_(indices...);}
 };
+
+template<class Field>
+struct IsParticleSegment<ReadOnlySearchField<Field>> : IsParticleSegment<Field> {};
 
 template<class Particle> using SearchInteger=typename SearchStorage<Particle>::Integer;
 template<class Particle> using SearchPoint=typename SearchStorage<Particle>::Point;

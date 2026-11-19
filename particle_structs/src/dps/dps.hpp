@@ -33,7 +33,7 @@ namespace pumipic {
     typedef DPS_Input<DataTypes, MemSpace> Input_T;
 
     using DPS_DT = PS_DTBool<DataTypes>;
-    using AoSoA_t = Cabana::AoSoA<DPS_DT,memory_space>;
+    using AoSoA_t = Cabana::AoSoA<DPS_DT,memory_space,ParticleStructure<DataTypes,MemSpace>::vector_length>;
 
     DPS(const DPS&) = delete;
     DPS& operator=(const DPS&) = delete;
@@ -62,10 +62,16 @@ namespace pumipic {
     using ParticleStructure<DataTypes, MemSpace>::copy;
 
     template <std::size_t N>
-    Slice<N> get() { return Slice<N>(Cabana::slice<N, AoSoA_t>(*aosoa_, "get<>()")); }
+    Slice<N> get() { return Slice<N>(Cabana::slice<N, AoSoA_t>(*aosoa_, "get<>()"),
+        static_cast<ParticleStructure<DataTypes,MemSpace>*>(this)); }
 
     template <std::size_t N>
-    auto native_member() { return Cabana::slice<N>(*aosoa_, "native_member"); }
+    auto native_member() {
+      auto access=Cabana::slice<N>(*aosoa_, "native_member");
+      using Type=typename ParticleStructure<DataTypes,MemSpace>::template DataType<N>;
+      return NativeSegment<Type,decltype(access),true>(access,
+          static_cast<ParticleStructure<DataTypes,MemSpace>*>(this));
+    }
 
     void migrate(kkLidView new_element, kkLidView new_process,
                  Distributor<MemSpace> dist = Distributor<MemSpace>(),

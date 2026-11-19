@@ -168,12 +168,12 @@ Long-term ownership of tracing fields
 
 Native access performance follow-up
 - Dispatch the particle backend on the host before constructing tracing
-  kernels. Concrete backends provide native_member<N>(); kernels borrow one
-  view or Cabana slice, without Segment's per-access representation selection.
-- Public search calls and existing batch callback signatures are preserved.
-  Callback kernels can still use generic handles. Caller-selected Segment
-  bindings are borrowed, not replaced with assumed member indices; mixed
-  view/Cabana Segment inputs retain the generic execution path.
+  kernels. Concrete backends provide native_member<N>(); kernels borrow native
+  segments with one representation, without per-access representation selection.
+- Member-based public search calls and existing batch callback signatures are
+  preserved. Callback kernels can still use generic segments. Caller-selected
+  member bindings are borrowed, not replaced with assumed member indices.
+  The ownership rule below supersedes the earlier mixed-storage fallback.
 - Fields remain in particle members. No schema expansion, particle-data copies,
   numerical predicate changes, or tolerance changes accompany this optimization.
 - The native path recovers much of the CPU regression but does not yet meet the
@@ -196,3 +196,114 @@ Native access performance follow-up
   probes match all 80 records on each platform. All 96 initial native-path
   benchmark runs and 48 million-particle native-path repeats pass validation.
   A CPU syntax check without Cabana also passes. No test expectation is relaxed.
+
+Particle-data ownership rule
+- All particle data is owned exclusively by the particle structure. Algorithms
+  access particle fields through segments, not side-loaded arrays. Mesh and
+  element data remain arrays for now; grouping them can be considered later.
+- Both get<N>() and native_member<N>() provide segments tied to their owning
+  particle structure. Native segments expose canonical indexing and retain just
+  their concrete storage representation; raw array/slice handles are internal.
+- Tracing requires segments from the searched structure. Raw array arguments
+  fail the type requirement. A Segment wrapping an external allocation, or a
+  segment from a different structure, fails an always-on host ownership check.
+  The mixed-storage execution fallback has been removed, not silently copied.
+- Ownership is handle metadata, not a new per-particle field. There is no
+  ownership check in device indexing. Segments must still be reacquired after
+  rebuild/migration; ownership identity is not a stale-handle generation check.
+- This intentionally tightens accepted inputs. Existing geometric expectations
+  are unchanged. Negative tests replace the former external-origin acceptance
+  test and check external origins/destinations and foreign origins/search state.
+
+2026-11-18 completion-scan profiling follow-up (Phase I still gated):
+- Fresh CPU perf samples and Kokkos kernel timings compare the pre-storage
+  baseline, compact segments with a separate scan, and an experimental fused
+  geometry/reduction. Artifacts: build/phase-I-perf/fused-profile/.
+- The first fused version used flat RangePolicy reduction and was worse: CPU
+  geometry/search-map calls stopped inlining in sampled hot code; completion
+  disappeared as a separate kernel but geometry became more expensive. This
+  experiment is not an accepted performance fix. A block/lane reduction is
+  being tested to preserve Cabana traversal.
+- Fresh CUDA Nsight artifacts: build/phase-I-perf/nsight/candidate.nsys-rep.
+  The first fused CUDA version also increased geometry time. Across 22 search
+  ranges, baseline transfers totaled 155192 bytes (max 1040 bytes), versus
+  136888 bytes (max 920 bytes) in that candidate. No bulk particle transfers
+  occurred inside these measured search ranges. This does not cover migration.
+- Independent tensor-copy regression and one-line fix are committed locally on
+  fix/tensor-member-copy at eb6915c. CPU and CUDA both reproduce 6 changed
+  source entries plus 6 incorrect destination entries before the fix; both
+  pass after. Nothing pushed or submitted.
+
+Backend layout controls after re-profiling:
+- Both fused completion experiments are rejected: restoring block/lane
+  traversal helped CPU relative to flat fusion, but CUDA remained slower.
+  Production geometry and the separate completion scan have been restored.
+  Merging initialization passes did not improve the measured CPU cases.
+- Isolated native Cabana V=64 CPU controls, with no tracing algorithm changes,
+  recovered approximately baseline performance: crossing 2D about 63.4 ms vs
+  baseline 62.1 ms, contained 2D 19.3 ms vs 20.2 ms, crossing 3D 280.4 ms vs
+  292.6 ms, contained 3D 30.9 ms vs 30.3 ms. Million particles, 9 measured
+  repetitions, two order-reversed rounds; all 48 controls validated results.
+- Fresh profile artifacts: build/phase-I-perf/vector64-profile/. Relative to
+  compact native V=16, V=64 reduced completion time by about 65%, geometry
+  time by 13%, and initial-parent time by 24% in the crossing workload.
+  Whole-process cache misses fell from about 66.6M to 45.4M. These process
+  counters include startup/validation and do not isolate kernel bandwidth.
+- Active bool masks yield 1936-byte CPU V=16 blocks for this schema, whereas
+  V=64 blocks have 7744-byte stride and preserve 64-byte block alignment.
+  This is a layout hypothesis supported by timing/counters, not proof that
+  alignment alone explains every gain; lane count and scheduling also change.
+- Added optional pumipic_CABANA_VECTOR_LENGTH build setting and propagated
+  the selected constant through getters, AoSoA construction, and copy helpers.
+  The CPU validation build uses 64. An unset setting retains Cabana defaults;
+  no universal new default has been chosen. GPU controls are still running.
+
+Checkpoint after million-particle comparisons (2026-11-18):
+- Phase I remains active; Phase II entity tracing is held, and Phase III
+  public functor redesign still requires discussion. Never push any branch.
+- Million-particle DPS/Cabana cached segment searches, CPU 2 threads, nine
+  measured repetitions after two warmups, two order-reversed rounds. Times
+  below are medians of the two round medians, milliseconds per search:
+                         original      owned/default       owned/tuned
+  CPU 2D crossing          62.074           77.698              63.395
+  CPU 2D contained         20.157           27.099              19.264
+  CPU 3D crossing         292.566          312.518             280.406
+  CPU 3D contained         30.313           43.688              30.853
+  GPU 2D crossing           3.375            3.586               3.406
+  GPU 2D contained          1.073            1.197               1.096
+  GPU 3D crossing          22.832           23.117              23.250
+  GPU 3D contained          1.572            1.649               1.578
+  CPU default/tuned lanes: 16/64. GPU: 32/128. GPU 3D-contained timing drifted
+  between rounds, so its aggregate percentage is inconclusive. All 88 runs
+  across the full control matrix passed destination and active-count checks.
+  These measure search only, excluding migration/rebuild. Sources and exact
+  commands are in build/phase-I-perf/backend-controls/; run records are in
+  backend-controls-million.json and backend-controls-million-cuda.json.
+- Fresh GPU Nsight comparison: build/phase-I-perf/nsight-vector128/. Across
+  22 searches, geometry projected time was 52.767 ms original vs 51.721 ms
+  tuned; whole search projected time 86.393 vs 88.579 ms. Remaining costs
+  include initialization and completion. This supports parity and further
+  optimization opportunities; it is not a claim of a universal speedup.
+- Normal CPU V=64 full build passes after updating pseudoPushAndSearch to
+  owned search members and removing its unused routing copy. Search tests
+  91/91 (known standalone near-edge reproducer excluded), backend tests
+  23/23, support tests 4/4. Normal GPU V=128 full build/validation is pending.
+- CPU output comparison preserves all 80 geometric outcomes: found, parent,
+  containment, exit face, and coordinates agree. The strict comparison reports
+  72 allocation-size differences because the single-particle fixture capacity
+  grows 4x with the selected block size; all differences are points_size and
+  faces_size, each exactly 4x. Do not call these byte-identical records, and
+  do not weaken geometric expectations to hide allocation metadata changes.
+- An original-search V=64 control is built under backend-controls/original-v64
+  for an additional comparison using equal lane counts; not yet measured.
+- Bit packing is deferred. Integer-mask controls were experiments only; the
+  selected layouts retain bool masks. Newer GPU tuning should compare 32/64/128
+  lanes with the same correctness checks and profiles. No universal new
+  default is selected; unset build configuration still uses Cabana defaults.
+- Next optimization targets: completion only needs any unfinished particle,
+  not an exact count; preserve geometry execution/inlining while testing a
+  backend any_of reduction. Investigate initialization access/reset costs.
+  Rejected fusion and merged-initialization controls remain rejected.
+- Migration/load-balancing helpers still allocate temporary routing arrays
+  outside the particle structure. Search ownership enforcement does not fix
+  those; finish that ownership work before declaring the global rule complete.

@@ -13,49 +13,31 @@ struct CabanaSearchBackend<DPS<Members,Space>> : std::true_type {};
 template<class Members,class Space>
 struct CabanaSearchBackend<CabM<Members,Space>> : std::true_type {};
 
-// A borrowed, statically selected accessor. There is one representation and no
-// per-access mode flag. size() counts particle tuples for either representation.
-template<class Access,bool Cabana>
-class NativeSearchField {
-  Access access_;
-public:
-  NativeSearchField()=default;
-  explicit NativeSearchField(Access access):access_(access){}
-  KOKKOS_FORCEINLINE_FUNCTION std::size_t size() const {
-    if constexpr(Cabana)return access_.size();
-    else return access_.extent(0);
+// Particle inputs must be segments acquired from this particle structure.
+// Arrays remain appropriate for mesh and element data.
+template<class Backend,class Field>
+void require_particle_field(Backend* particles,const Field& field,bool allow_empty=false) {
+  static_assert(IsParticleSegment<std::decay_t<Field>>::value,
+      "Particle fields must be accessed through particle-structure segments, not arrays");
+  if constexpr(IsParticleSegment<std::decay_t<Field>>::value) {
+    const auto* owner=static_cast<const typename Backend::structure_type*>(particles);
+    const bool particle_field_is_owned=field.belongs_to(owner) ||
+        (!field.isAllocated() && (allow_empty || particles->nPtcls()==0));
+    PS_ALWAYS_ASSERT(particle_field_is_owned);
   }
-  KOKKOS_FORCEINLINE_FUNCTION bool isAllocated() const {return size()!=0;}
-  template<class... Indices>
-  KOKKOS_FORCEINLINE_FUNCTION decltype(auto) operator()(Indices... indices) const {
-    return access_(indices...);
-  }
-};
-
-template<bool Cabana,class Field>
-bool native_search_compatible(const Field&) {return true;}
-template<bool Cabana,class T,class Device,class Memory,int VectorLength,int Stride>
-bool native_search_compatible(const Segment<T,Device,Memory,VectorLength,Stride>& field) {
-  return !field.isAllocated() || field.uses_view()!=Cabana;
 }
 
 template<bool Cabana,class Field>
-Field native_search_field(Field field) {return field;}
-template<bool Cabana,class T,class Device,class Memory,int VectorLength,int Stride>
-auto native_search_field(const Segment<T,Device,Memory,VectorLength,Stride>& field) {
-  if constexpr(Cabana) {
-    using Access=typename Segment<T,Device,Memory,VectorLength,Stride>::SliceType;
-    return NativeSearchField<Access,true>(field.native_slice());
-  } else {
-    using Access=typename Segment<T,Device,Memory,VectorLength,Stride>::ViewType;
-    return NativeSearchField<Access,false>(field.native_view());
-  }
+auto native_search_field(const Field& field) {
+  static_assert(IsParticleSegment<std::decay_t<Field>>::value,
+      "Particle fields must be accessed through particle-structure segments, not arrays");
+  if constexpr(IsParticleSegment<std::decay_t<Field>>::value)
+    return field.template native_segment<Cabana>();
 }
 
 template<std::size_t N,class Backend>
 auto native_search_member(Backend& backend) {
-  auto access=backend.template native_member<N>();
-  return NativeSearchField<decltype(access),CabanaSearchBackend<Backend>::value>(access);
+  return backend.template native_member<N>();
 }
 
 template<class Backend>

@@ -63,6 +63,14 @@ foreach(backend IN LISTS search_member_backends)
       search_members_execution_${dim}d_${backend}
       search_members_oracle_${dim}d_${backend}
       PROPERTIES LABELS "search;storage" TIMEOUT 180)
+    foreach(failure external-origin external-destination foreign-origin foreign-state)
+      set(ownership_test search_ownership_${dim}d_${backend}_${failure})
+      add_test(NAME ${ownership_test} COMMAND ${CMAKE_COMMAND}
+        -DSEARCH_PROBE=$<TARGET_FILE:test_search_member_storage>
+        -DSEARCH_DIM=${dim} -DSEARCH_BACKEND=${backend} -DSEARCH_FAILURE=${failure}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/check_particle_field_ownership.cmake)
+      set_tests_properties(${ownership_test} PROPERTIES LABELS "search;storage" TIMEOUT 90)
+    endforeach()
   endforeach()
 endforeach()
 

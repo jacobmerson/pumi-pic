@@ -19,6 +19,7 @@ namespace pumipic {
   class ParticleStructure {
   public:
     typedef DataTypes Types;
+    using structure_type=ParticleStructure<DataTypes,Space>;
     typedef typename Space::memory_space memory_space;
     typedef typename Space::execution_space execution_space;
     typedef typename Space::device_type device_type;
@@ -44,7 +45,13 @@ namespace pumipic {
     //Cabana Values for defining generic slice
     //Some defintions are taken from cabana/Cabana_AoSoA.hpp
     static constexpr int vector_length =
+#ifdef PUMIPIC_CABANA_VECTOR_LENGTH
+      PUMIPIC_CABANA_VECTOR_LENGTH;
+#else
       Cabana::Impl::PerformanceTraits<execution_space>::vector_length;
+#endif
+    static_assert(vector_length>0 && (vector_length&(vector_length-1))==0,
+        "Cabana vector length must be a positive power of two");
 #endif
     template <std::size_t M>
     using member_value_type =
@@ -87,14 +94,15 @@ namespace pumipic {
         return dynamic_cast<DPS<DataTypes, Space>*>(this)->template get<N>();
 #endif
       MTV<N>* view = static_cast<MTV<N>*>(ptcl_data[N]);
-      return Slice<N>(*view);
+      return Slice<N>(*view,this);
     }
 
   protected:
     template <std::size_t N>
-    MTV<N> native_view_member() {
-      if (num_ptcls == 0) return MTV<N>();
-      return *static_cast<MTV<N>*>(ptcl_data[N]);
+    auto native_view_member() {
+      using Field=NativeSegment<DataType<N>,MTV<N>,false>;
+      if (num_ptcls == 0) return Field();
+      return Field(*static_cast<MTV<N>*>(ptcl_data[N]),this);
     }
   public:
 

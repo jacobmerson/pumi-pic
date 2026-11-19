@@ -285,7 +285,7 @@ OMEGA_H_DEVICE bool line_triangle_intx_simple (
 }
 
 template <typename Segment>
-OMEGA_H_DEVICE o::Vector<3> makeVector3(int pid, Segment xyz) {
+OMEGA_H_DEVICE o::Vector<3> makeVector3(int pid, const Segment& xyz) {
   o::Vector<3> v;
   for(int i=0; i<3; ++i)
     v[i] = xyz(pid,i);
@@ -293,7 +293,7 @@ OMEGA_H_DEVICE o::Vector<3> makeVector3(int pid, Segment xyz) {
 }
 
 template <typename Segment>
-OMEGA_H_DEVICE o::Vector<2> makeVector2(int pid, Segment xyz) {
+OMEGA_H_DEVICE o::Vector<2> makeVector2(int pid, const Segment& xyz) {
   o::Vector<2> v;
   for(int i=0; i<2; ++i)
     v[i] = xyz(pid,i);
