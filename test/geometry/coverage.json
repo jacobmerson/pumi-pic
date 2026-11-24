@@ -1,0 +1,45 @@
+{
+  "entrypoint": "pumipic::search_mesh (the public master API)",
+  "contract": "True inside/on-boundary starts; finite particle segment; first domain exit. Original ray primitive tests retain their separate ray contract.",
+  "traversal_fixtures": {
+    "cases.json": "887 distinct scaled, translated, reflected, thin, sheared, stationary, short, face/edge/vertex, nonconvex-first-exit and captured trajectories",
+    "additional_cases.json": "652 distinct entry-edge chords, descendant-band overlap placements, near-contact positive pieces, actual rotated/thin and ULP-plane endpoints",
+    "fuzz_regressions.json": "3 independently shrunk cases: reflected wrong-parent, positively oriented thin 2D wrong-parent, interior 3D ray-extension exit",
+    "file_regressions.json": "6 queries on Fuad's original square2d4elem.msh and cube6tet.msh meshes"
+  },
+  "mapping": {
+    "Fuad line_edge_2d and triangle ray/segment helpers": ["fuad_line_edge.cpp", "fuad_triangle.cpp"],
+    "Fuad Gmsh/search/exit-face geometries": ["file_regressions.json", "cases.json: fuad-2d-fan"],
+    "test_contained_segment and test_search_correctness": ["cases.json: interior/stationary/short/crossing/scaling/nonconvex families"],
+    "test_search_map_certification": ["cases.json: scaling/translation/thin/shear; only geometric outcomes are asserted, not private cache branches"],
+    "test_search_boundary_regressions": ["cases.json: face/edge/vertex starts and outside paths", "additional_cases.json: near-contact-positive-piece"],
+    "test_segment_near_edge": ["cases.json: captured-near-edge; exact original binary64 trajectory and starting cell"],
+    "entity_trace and entity_exact": ["cases.json", "additional_cases.json: rotated-conditioning"],
+    "entity_adjacency": ["additional_cases.json: near-contact-positive-piece", "cases.json: lower-dimensional starts"],
+    "entity_recursive": ["additional_cases.json: hierarchy-descendant-overlap; association radii retained as metadata"],
+    "entity_edge_first": ["additional_cases.json: entry-edge-chords; six original transforms and all entry edges"],
+    "entity_failure": ["cases.json: sliver-overlapping-vertex-band and boundary-tangent", "additional_cases.json: ulp-plane-endpoint"],
+    "entity_progress": ["cases.json: captured-edge-progress, both original segments on the 16-subdivision mesh"],
+    "outside_destination_case": ["cases.json: captured-false-completion on the original 256-subdivision mesh"],
+    "entity_predicates bounded-distance geometries": ["distance_fixtures.py", "projection.py: 1788 2D and 3804 3D exact-reference cases"],
+    "proof vertex-star geometry": ["cases.json: octahedral-vertex-star and through-vertex"],
+    "fuzz discovery": ["fuzz.py", "fuzz_regressions.json"]
+  },
+  "not_assertable_on_master": [
+    "Lowest-dimensional entity ID/dimension or incoming-cell-independent entity labels; geometry and association radii are retained for the entity implementation's assertions.",
+    "Private uncertain-checkpoint contents, predicate fast-path/fallback counts, or clipped-vs-unclipped algorithm internals; the public geometric outcome is tested instead.",
+    "Ownership/migration of fields not yet present on master; those tests accompany the particle-owned storage commit."
+  ],
+  "input_notes": [
+    "Collapsed primitives are explicit closest-point stress tests; they are not degenerate traversal elements.",
+    "Outside-but-within-tolerance starting points are excluded from traversal, matching the agreed entry assumption.",
+    "Per-case physical_tolerance and the documented 64-input-ULP residual guard are independent of production tolerances. A failing case can expose ray/segment or tolerance-policy differences; it is not automatically proof of a newly introduced regression.",
+    "No-output mode can validate completion and first-exit status, but cannot inspect an intersection position the API does not return."
+  ],
+  "provenance": {
+    "fuad_original_test_branch": "Fuad-HH/add_functor_to_search_mesh at 961a919565c71b27744a50372ae03d5836fe3c82",
+    "local_consolidation": "d400bbe",
+    "copied_primitive_tests": "From checkpoint 8793c21; one formatted host assertion adapted to master's existing PS_ALWAYS_ASSERT. Primitive expected results unchanged.",
+    "research_checkpoint": "8793c2147d317d4ff1b1c2b4fe38737b59cd68cb"
+  }
+}

@@ -1,0 +1,118 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "fuad-file-2d-interior",
+      "family": "fuad-file-meshes",
+      "mesh": {
+        "kind": "file",
+        "dim": 2,
+        "path": "square2d4elem.msh"
+      },
+      "origin": {
+        "cell": 0
+      },
+      "target": {
+        "cell": -1
+      },
+      "physical_tolerance": 1e-08,
+      "source": "Fuad Gmsh search/intersection fixtures; expectations from actual mesh geometry"
+    },
+    {
+      "id": "fuad-file-2d-stationary",
+      "family": "fuad-file-meshes",
+      "mesh": {
+        "kind": "file",
+        "dim": 2,
+        "path": "square2d4elem.msh"
+      },
+      "origin": {
+        "cell": 0
+      },
+      "target": {
+        "cell": 0
+      },
+      "physical_tolerance": 1e-08,
+      "source": "Fuad Gmsh search/intersection fixtures; expectations from actual mesh geometry"
+    },
+    {
+      "id": "fuad-file-2d-vertex",
+      "family": "fuad-file-meshes",
+      "mesh": {
+        "kind": "file",
+        "dim": 2,
+        "path": "square2d4elem.msh"
+      },
+      "origin": {
+        "cell": 0,
+        "weights": [
+          1.0,
+          0.0,
+          0.0
+        ]
+      },
+      "target": {
+        "cell": -1
+      },
+      "physical_tolerance": 1e-08,
+      "source": "Fuad Gmsh search/intersection fixtures; expectations from actual mesh geometry"
+    },
+    {
+      "id": "fuad-file-3d-interior",
+      "family": "fuad-file-meshes",
+      "mesh": {
+        "kind": "file",
+        "dim": 3,
+        "path": "cube6tet.msh"
+      },
+      "origin": {
+        "cell": 0
+      },
+      "target": {
+        "cell": -1
+      },
+      "physical_tolerance": 1e-08,
+      "source": "Fuad Gmsh search/intersection fixtures; expectations from actual mesh geometry"
+    },
+    {
+      "id": "fuad-file-3d-stationary",
+      "family": "fuad-file-meshes",
+      "mesh": {
+        "kind": "file",
+        "dim": 3,
+        "path": "cube6tet.msh"
+      },
+      "origin": {
+        "cell": 0
+      },
+      "target": {
+        "cell": 0
+      },
+      "physical_tolerance": 1e-08,
+      "source": "Fuad Gmsh search/intersection fixtures; expectations from actual mesh geometry"
+    },
+    {
+      "id": "fuad-file-3d-vertex",
+      "family": "fuad-file-meshes",
+      "mesh": {
+        "kind": "file",
+        "dim": 3,
+        "path": "cube6tet.msh"
+      },
+      "origin": {
+        "cell": 0,
+        "weights": [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "target": {
+        "cell": -1
+      },
+      "physical_tolerance": 1e-08,
+      "source": "Fuad Gmsh search/intersection fixtures; expectations from actual mesh geometry"
+    }
+  ]
+}

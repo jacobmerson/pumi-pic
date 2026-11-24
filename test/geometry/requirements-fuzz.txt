@@ -1,0 +1,2 @@
+# Optional discovery/shrinking only. Deterministic CTest fixtures use stdlib.
+hypothesis>=6,<7

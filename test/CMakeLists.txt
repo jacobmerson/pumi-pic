@@ -32,3 +32,73 @@ make_test(particle_adapt_snap particle_adapt_snap.cpp)
 include(testing.cmake)
 
 bob_end_subdir()
+
+# Shared geometric fixtures exercise the public API, including on master.
+make_test(geometry_worker geometry/geometry_worker.cpp)
+find_package(Python3 3.9 COMPONENTS Interpreter REQUIRED)
+set(geometry_backends csr scs)
+if(ENABLE_CABANA)
+  list(APPEND geometry_backends dps)
+endif()
+foreach(backend IN LISTS geometry_backends)
+  add_test(NAME geometry_corpus_${backend}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/geometry/driver.py
+      $<TARGET_FILE:geometry_worker> --backend ${backend}
+      --data-dir ${TEST_DATA_DIR}
+      --output ${CMAKE_CURRENT_BINARY_DIR}/geometry-${backend}.json)
+  set_tests_properties(geometry_corpus_${backend} PROPERTIES
+    LABELS "search;geometry;regression" TIMEOUT 900)
+endforeach()
+make_test(geometry_projection_worker geometry/projection_worker.cpp)
+foreach(dim 2 3)
+  add_test(NAME geometry_projection_${dim}d
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/geometry/projection.py
+      $<TARGET_FILE:geometry_projection_worker> --dim ${dim}
+      --output ${CMAKE_CURRENT_BINARY_DIR}/geometry-projection-${dim}d.json)
+  set_tests_properties(geometry_projection_${dim}d PROPERTIES
+    LABELS "search;geometry;primitive;stress" TIMEOUT 180)
+endforeach()
+foreach(backend IN LISTS geometry_backends)
+  add_test(NAME geometry_fuzz_regressions_${backend}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/geometry/driver.py
+      $<TARGET_FILE:geometry_worker> --backend ${backend}
+      --corpus ${CMAKE_CURRENT_SOURCE_DIR}/geometry/fuzz_regressions.json
+      --output ${CMAKE_CURRENT_BINARY_DIR}/geometry-fuzz-${backend}.json)
+  set_tests_properties(geometry_fuzz_regressions_${backend} PROPERTIES
+    LABELS "search;geometry;fuzz-regression" TIMEOUT 180)
+endforeach()
+foreach(backend IN LISTS geometry_backends)
+  add_test(NAME geometry_fuad_files_${backend}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/geometry/driver.py
+      $<TARGET_FILE:geometry_worker> --backend ${backend}
+      --data-dir ${TEST_DATA_DIR}
+      --corpus ${CMAKE_CURRENT_SOURCE_DIR}/geometry/file_regressions.json
+      --output ${CMAKE_CURRENT_BINARY_DIR}/geometry-files-${backend}.json)
+  set_tests_properties(geometry_fuad_files_${backend} PROPERTIES
+    LABELS "search;geometry;regression" TIMEOUT 180)
+endforeach()
+make_test(geometry_fuad_line geometry/fuad_line_edge.cpp)
+make_test(geometry_fuad_triangle geometry/fuad_triangle.cpp)
+mpi_test(geometry_fuad_line 1 ./geometry_fuad_line ${TEST_DATA_DIR}/square2d4elem.msh)
+mpi_test(geometry_fuad_triangle 1 ./geometry_fuad_triangle ${TEST_DATA_DIR}/cube6tet.msh)
+set_tests_properties(geometry_fuad_line geometry_fuad_triangle PROPERTIES
+  LABELS "search;geometry;primitive" TIMEOUT 180)
+add_test(NAME geometry_exact_oracle COMMAND ${Python3_EXECUTABLE}
+  ${CMAKE_CURRENT_SOURCE_DIR}/geometry/test_oracle.py)
+set_tests_properties(geometry_exact_oracle PROPERTIES LABELS "search;geometry;oracle")
+foreach(backend IN LISTS geometry_backends)
+  add_test(NAME geometry_adjacency_placements_${backend}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/geometry/driver.py
+      $<TARGET_FILE:geometry_worker> --backend ${backend}
+      --corpus ${CMAKE_CURRENT_SOURCE_DIR}/geometry/additional_cases.json
+      --output ${CMAKE_CURRENT_BINARY_DIR}/geometry-adjacency-${backend}.json)
+  add_test(NAME geometry_no_output_${backend}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/geometry/driver.py
+      $<TARGET_FILE:geometry_worker> --backend ${backend} --no-output
+      --data-dir ${TEST_DATA_DIR}
+      --output ${CMAKE_CURRENT_BINARY_DIR}/geometry-no-output-${backend}.json)
+  set_tests_properties(geometry_adjacency_placements_${backend} geometry_no_output_${backend}
+    PROPERTIES LABELS "search;geometry;regression" TIMEOUT 900)
+endforeach()
+add_custom_target(geometry_validation_binaries DEPENDS geometry_worker
+  geometry_projection_worker geometry_fuad_line geometry_fuad_triangle)

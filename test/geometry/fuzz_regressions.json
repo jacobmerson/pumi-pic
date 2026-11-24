@@ -1,0 +1,201 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "fuzz-5f6a5ae5da12ce00",
+      "family": "fuzz-interior-inside",
+      "mesh": {
+        "kind": "explicit",
+        "dim": 2,
+        "vertices": [
+          [
+            0.0,
+            0.0
+          ],
+          [
+            1.0,
+            -0.5
+          ],
+          [
+            0.0,
+            1.0
+          ],
+          [
+            1.0,
+            0.5
+          ]
+        ],
+        "cells": [
+          [
+            0,
+            2,
+            3
+          ],
+          [
+            0,
+            3,
+            1
+          ]
+        ]
+      },
+      "origin": [
+        0.875,
+        0.5
+      ],
+      "target": [
+        0.0625,
+        -0.03125
+      ],
+      "physical_tolerance": 2.842170943040401e-14,
+      "source": "Hypothesis affine conformal mesh; exact oracle; seeds 1717/2026/87513 shrank to identical input; reflected orientation"
+    },
+    {
+      "id": "fuzz-b5a9a50e36f5c1b2",
+      "family": "fuzz-interior-inside",
+      "mesh": {
+        "kind": "explicit",
+        "dim": 2,
+        "vertices": [
+          [
+            0.0,
+            0.0
+          ],
+          [
+            -1.1641532182693481e-10,
+            2.3283064365386963e-10
+          ],
+          [
+            1.0,
+            0.0
+          ],
+          [
+            0.9999999998835847,
+            2.3283064365386963e-10
+          ]
+        ],
+        "cells": [
+          [
+            0,
+            2,
+            3
+          ],
+          [
+            0,
+            3,
+            1
+          ]
+        ]
+      },
+      "origin": [
+        0.9374999998981366,
+        2.0372681319713593e-10
+      ],
+      "target": [
+        -7.275957614183426e-12,
+        1.4551915228366852e-11
+      ],
+      "physical_tolerance": 2.842170943040401e-14,
+      "source": "Hypothesis affine conformal mesh; exact oracle"
+    },
+    {
+      "id": "fuzz-951ca5340fa81ddf",
+      "family": "fuzz-interior-inside",
+      "mesh": {
+        "kind": "explicit",
+        "dim": 3,
+        "vertices": [
+          [
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            -0.5,
+            0.0,
+            1.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            -0.5,
+            1.0,
+            1.0
+          ],
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.5,
+            0.0,
+            1.0
+          ],
+          [
+            1.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.5,
+            1.0,
+            1.0
+          ]
+        ],
+        "cells": [
+          [
+            0,
+            4,
+            6,
+            7
+          ],
+          [
+            0,
+            4,
+            7,
+            5
+          ],
+          [
+            0,
+            2,
+            7,
+            6
+          ],
+          [
+            0,
+            2,
+            3,
+            7
+          ],
+          [
+            0,
+            1,
+            5,
+            7
+          ],
+          [
+            0,
+            1,
+            7,
+            3
+          ]
+        ]
+      },
+      "origin": [
+        0.53125,
+        0.875,
+        0.8125
+      ],
+      "target": [
+        0.03125,
+        0.0625,
+        0.0625
+      ],
+      "physical_tolerance": 2.842170943040401e-14,
+      "source": "Hypothesis affine conformal mesh; exact oracle"
+    }
+  ]
+}
