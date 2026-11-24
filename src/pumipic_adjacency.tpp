@@ -17,6 +17,7 @@
 #include "pumipic_profiling.hpp"
 #include "pumipic_adjacency.hpp"
 #include "pumipic_native_search_storage.hpp"
+#include "pumipic_entity_event.hpp"
 
 namespace o = Omega_h;
 namespace ps = particle_structs;
@@ -782,7 +783,7 @@ namespace pumipic {
   * @param func Callable object to handle particles at element sides or destination
   * @param elmArea Element areas/volumes based on the mesh dimension
   * @param pctl_done if particle done (internal state) if not sure, pass empty array of size 0
-  * @param given_tol Tolerance for intersection. If not positive, it is computed from the minimum element area
+  * @param given_tol Relative neighbor-altitude scale for physical entity tolerances (default 1e-8)
   * @return True if all particles are found at destination or left domain
   */
   // A named host callback context also keeps CUDA extended-lambda enclosing
@@ -810,6 +811,108 @@ namespace pumipic {
       detail::require_particle_field(particles,done);
     }
   };
+
+  // A legacy face is an output for callbacks; topology at an edge or vertex
+  // comes from the full entity star, never from crossing this face alone.
+  template<int Dim>
+  OMEGA_H_DEVICE int entity_boundary_face(
+      const detail::entity::EntityTraceGeometry<Dim>& geometry,
+      detail::entity::Location contact,const o::Vector<Dim>& direction,int fallback) {
+    if(contact.dim<0||contact.dim>=Dim)return fallback;
+    const auto& up=geometry.incident[contact.dim];
+    int selected=-1;
+    for(int a=up.a2ab[contact.id];a<up.a2ab[contact.id+1];++a){
+      const int cell=up.ab2b[a];
+      for(int v=0;v<=Dim;++v){
+        const int face=geometry.opposite_facets[(Dim+1)*cell+v];
+        if(geometry.facet_degrees[face+1]-geometry.facet_degrees[face]!=1||
+            !geometry.facet_contains(face,contact))continue;
+        const auto slope=geometry.plane_value(face,direction,true);
+        if(geometry.inward_signs[(Dim+1)*cell+v]*slope.value >= -slope.error)continue;
+        if(selected<0||geometry.entities.global_ids[Dim-1][face]<
+            geometry.entities.global_ids[Dim-1][selected])selected=face;
+      }
+    }
+    return selected>=0?selected:fallback;
+  }
+
+  template<int Dim,class Backend,class Origin,class Target,class Integer,class Point,class Storage>
+  void find_entity_event_dim(Backend* particles,Origin origin,Target target,
+      Integer elements,Integer next,Integer done,Integer exits,Point points,
+      const Storage& storage,const detail::entity::EntityTraceGeometry<Dim>& entity_geometry,
+      SearchGeometryOptions options,NativeSearchAdvance<Dim,Integer> advance,
+      o::Write<int> failures) {
+    const auto geometry=entity_geometry;
+    auto event_kernel=PS_LAMBDA(int,int pid,bool mask){
+      if(!mask||done(pid))return;
+      namespace entity=detail::entity;
+      o::Vector<Dim> initial,destination,current,anchor;
+      bool reset=false,redirected=false;
+      for(int d=0;d<Dim;++d){
+        initial[d]=origin(pid,d);destination[d]=target(pid,d);
+        current[d]=storage.position(pid,d);anchor[d]=storage.anchor(pid,d);
+        reset|=initial[d]!=storage.segment_origin(pid,d);
+        if(options.advance==SearchAdvanceMode::callback)
+          redirected|=destination[d]!=storage.segment_target(pid,d);
+      }
+      entity::Location location{storage.entity_id(pid),storage.entity_dim(pid)};
+      entity::Location contact{storage.contact_id(pid),storage.contact_dim(pid)};
+      int incoming=redirected?-1:storage.incoming(pid);
+      // A callback can begin a new segment. Its true origin is authoritative.
+      if(reset){
+        current=initial;int carrier=elements(pid);
+        location=geometry.initial_location(carrier,current);elements(pid)=carrier;
+        contact={};incoming=-1;
+        for(int d=0;d<Dim;++d)storage.segment_origin(pid,d)=initial[d];
+      }
+      if(reset||redirected){
+        anchor=current;
+        for(int d=0;d<Dim;++d)storage.anchor(pid,d)=anchor[d];
+      }
+      bool stationary=true;
+      for(int d=0;d<Dim;++d)stationary&=current[d]==destination[d];
+      entity::EntityEvent<Dim> event;
+      if(stationary){
+        event.location=location;
+        event.source_region=entity::outgoing_region(geometry,location,current,destination);
+        if(event.source_region<0){done(pid)=1;Kokkos::atomic_inc(&failures[0]);return;}
+        event.point=destination;event.fraction=1;event.kind=entity::EventKind::destination;
+      }else event=entity::first_entity_event(geometry,location,current,destination,contact,incoming,&anchor);
+      if(event.kind==entity::EventKind::uncertain){
+        // Keep the valid checkpoint and report failure rather than silently
+        // completing a partial trajectory or looping indefinitely.
+        done(pid)=1;Kokkos::atomic_inc(&failures[0]);return;
+      }
+      int face=event.exit_facet;
+      int following=event.source_region;
+      if(event.kind==entity::EventKind::boundary){
+        following=entity::outgoing_region(geometry,event.location,event.point,destination,
+            event.crossing,event.source_region);
+        if(following==-2){done(pid)=1;Kokkos::atomic_inc(&failures[0]);return;}
+        if(following==-1)face=entity_boundary_face(geometry,event.crossing,destination-event.point,face);
+      }else if(event.kind==entity::EventKind::exited){
+        following=-1;face=entity_boundary_face(geometry,contact.dim>=0?contact:event.location,
+            destination-current,exits(pid));
+      }
+      if(event.source_region>=0)elements(pid)=event.source_region;
+      next(pid)=following;
+      storage.entity_id(pid)=event.location.id;storage.entity_dim(pid)=event.location.dim;
+      storage.contact_id(pid)=event.crossing.id;storage.contact_dim(pid)=event.crossing.dim;
+      storage.incoming(pid)=event.source_region;
+      for(int d=0;d<Dim;++d){
+        storage.position(pid,d)=event.point[d];
+        if(options.advance==SearchAdvanceMode::callback)storage.segment_target(pid,d)=destination[d];
+      }
+      if(event.kind==entity::EventKind::destination&&options.check_destination){done(pid)=1;return;}
+      exits(pid)=face;
+      const bool write_point=options.points==SearchPointOutput::all?
+          (Dim==3||event.kind!=entity::EventKind::destination):
+          (options.points==SearchPointOutput::boundary&&following==-1);
+      if(write_point)for(int d=0;d<Dim;++d)points(pid,d)=event.point[d];
+      if(options.advance!=SearchAdvanceMode::callback)advance(pid);
+    };
+    detail::search_parallel_for(particles,event_kernel,"search_entity_event");
+  }
 
   template <int Dim, class Backend, typename Origin, typename SegmentInt, typename Func, typename Target, typename Integer, typename Point, typename Storage, typename Invoke>
   bool trace_particle_through_mesh_native_dim(o::Mesh& mesh, Backend* ptcls,
@@ -841,7 +944,7 @@ namespace pumipic {
 
     o::Real tol = 0;
     if (!given_tol.has_value() || given_tol.value() <= 0) {
-        tol = compute_tolerance_from_area(elmArea);
+        tol = 1e-8;
     } else {
         tol = given_tol.value();
     }
@@ -889,28 +992,43 @@ namespace pumipic {
       detail::search_parallel_for(ptcls,reset_crossing,"search_initialize_crossing_member");
     }
 
-    // Every motion search follows the physical segment from its starting parent.
-    // Recovery updates the corresponding next-element slot if the starting
-    // parent changes. Interior particles already have it from initialization.
-    check_initial_parents_dim<Dim>(mesh, ptcls, x_ps_orig, x_ps_tgt, pids, elem_ids,
-        ptcl_done, elmArea, tol, debug, search_maps, next_element);
+    // Initial ownership is supplied by the particle structure or caller.
+    // Entity localization below validates the actual position; the legacy
+    // area-based recovery can move valid thin/reflected starts to a wrong cell.
 
     bool found = false;
     int loops = 0;
     const NativeSearchAdvance<Dim,Integer> native_advance{mesh.ask_up(Dim-1,Dim),
-        elem_ids,next_element,inter_faces,lastExit,ptcl_done,geometry,true};
+        elem_ids,next_element,inter_faces,lastExit,ptcl_done,geometry,false};
 
-    //Iteratively find the next element until parent element is reached for each particle
-    while (!found) {
-      if (geometry.advance != SearchAdvanceMode::callback) {
-        find_exit_face_dim<Dim>(mesh, ptcls, x_ps_orig, x_ps_tgt, elem_ids, ptcl_done,
-            lastExit,crossing_points,tol,geometry,search_maps,native_advance);
-      } else {
-        find_exit_face_dim<Dim>(mesh, ptcls, x_ps_orig, x_ps_tgt, elem_ids, ptcl_done,
-            lastExit,crossing_points,tol,geometry,search_maps);
-        find_next_element(mesh, ptcls, elem_ids, next_element, ptcl_done, lastExit);
-        invoke();
+    // Geometry and physical tolerance bands are mesh-owned. Continuation
+    // state is particle-owned and uses the same native segment indexing.
+    std::array<double,Dim+1> factors;
+    for(int d=0;d<=Dim;++d)factors[d]=tol;
+    const auto entity_tolerances=detail::entity::neighbor_tolerances<Dim>(mesh,factors);
+    const detail::entity::EntityTraceGeometry<Dim> entity_geometry(mesh,entity_tolerances);
+    o::Write<int> event_failures(1,0);
+    auto initialize_entity=PS_LAMBDA(int,int pid,bool mask){
+      if(!mask||ptcl_done(pid))return;
+      o::Vector<Dim> point;
+      for(int d=0;d<Dim;++d){
+        point[d]=x_ps_orig(pid,d);
+        storage.position(pid,d)=storage.segment_origin(pid,d)=storage.anchor(pid,d)=point[d];
+        if(geometry.advance==SearchAdvanceMode::callback)storage.segment_target(pid,d)=x_ps_tgt(pid,d);
       }
+      int carrier=elem_ids(pid);
+      const auto location=entity_geometry.initial_location(carrier,point);
+      elem_ids(pid)=next_element(pid)=carrier;
+      storage.entity_id(pid)=location.id;storage.entity_dim(pid)=location.dim;
+      storage.contact_id(pid)=storage.contact_dim(pid)=storage.incoming(pid)=-1;
+    };
+    detail::search_parallel_for(ptcls,initialize_entity,"search_initialize_entity");
+
+    while (!found) {
+      find_entity_event_dim<Dim>(ptcls,x_ps_orig,x_ps_tgt,elem_ids,next_element,
+          ptcl_done,lastExit,crossing_points,storage,entity_geometry,geometry,
+          native_advance,event_failures);
+      if(geometry.advance==SearchAdvanceMode::callback)invoke();
 
       //Check if all particles are found
       auto completion=ptcl_done;
@@ -948,7 +1066,7 @@ namespace pumipic {
     sprintf(buffer, "%d pumipic search_mesh loops %d", rank, loops);
     PrintAdditionalTimeInfo(buffer, 1);
     Kokkos::Profiling::popRegion();
-    return found;
+    return found && o::HostRead<int>(event_failures)[0]==0;
   }
 
   template <int Dim, class ParticleType, typename Origin, typename SegmentInt, typename Func, typename Target>

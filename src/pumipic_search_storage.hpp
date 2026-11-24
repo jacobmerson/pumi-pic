@@ -9,7 +9,8 @@ namespace pumipic {
 template<class Members> struct AppendSearchMembers;
 template<class... Fields>
 struct AppendSearchMembers<MemberTypes<Fields...>> {
-  using type=MemberTypes<Fields...,int,int,int,int,int,double[3],double[3]>;
+  using type=MemberTypes<Fields...,int,int,int,int,int,double[3],double[3],
+      int,int,int,int,int,double[3],double[3],double[3],double[3]>;
 };
 
 // Application fields keep their existing indices. Search fields are appended
@@ -20,8 +21,8 @@ using SearchMembers=typename AppendSearchMembers<Members>::type;
 template<class Particle>
 // Borrowed slices must be reacquired after a rebuild or migration.
 struct SearchStorage {
-  static_assert(Particle::size>=7,"Append search fields with SearchMembers");
-  static constexpr int first=Particle::size-7;
+  static_assert(Particle::size>=16,"Append search fields with SearchMembers");
+  static constexpr int first=Particle::size-16;
   using PS=ParticleStructure<Particle>;
   using Integer=typename PS::template Slice<first>;
   using Point=typename PS::template Slice<first+5>;
@@ -31,10 +32,17 @@ struct SearchStorage {
       "Search point fields must have three components");
   Integer element,next,face,last_exit,done;
   Point point,crossing;
+  Integer entity_id,entity_dim,contact_id,contact_dim,incoming;
+  Point position,segment_origin,segment_target,anchor;
   explicit SearchStorage(PS* particles):element(particles->template get<first>()),
     next(particles->template get<first+1>()),face(particles->template get<first+2>()),
     last_exit(particles->template get<first+3>()),done(particles->template get<first+4>()),
-    point(particles->template get<first+5>()),crossing(particles->template get<first+6>()){}
+    point(particles->template get<first+5>()),crossing(particles->template get<first+6>()),
+    entity_id(particles->template get<first+7>()),entity_dim(particles->template get<first+8>()),
+    contact_id(particles->template get<first+9>()),contact_dim(particles->template get<first+10>()),
+    incoming(particles->template get<first+11>()),position(particles->template get<first+12>()),
+    segment_origin(particles->template get<first+13>()),
+    segment_target(particles->template get<first+14>()),anchor(particles->template get<first+15>()){}
 };
 
 // Preserve read-only tracer results while exposing canonical slice indexing.

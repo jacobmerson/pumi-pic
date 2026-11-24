@@ -33,7 +33,7 @@ public:
         if (tolerance.has_value()) {
             tolerance_ = tolerance.value();
         } else {
-            tolerance_ = pumipic::compute_tolerance_from_area(elmAreas_);
+            tolerance_ = 1e-8;
         }
     }
 

@@ -145,3 +145,9 @@ foreach(backend IN LISTS geometry_backends)
 endforeach()
 add_custom_target(geometry_validation_binaries DEPENDS geometry_worker
   geometry_projection_worker geometry_fuad_line geometry_fuad_triangle)
+
+# Build the production search and storage review checks in one dependency graph.
+add_custom_target(search_review_validation_binaries DEPENDS
+  geometry_validation_binaries test_trace_execution test_search_member_storage
+  test_search_correctness test_segment_near_edge test_search_boundary_regressions
+  test_ParticleTracer test_trace_particle_through_mesh search_contract search_benchmark)

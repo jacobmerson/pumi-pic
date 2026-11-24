@@ -27,6 +27,7 @@ void label_native_members(Backend& backend) {
   const auto done=backend.template native_member<first+4>();
   const auto points=backend.template native_member<first+5>();
   const auto crossings=backend.template native_member<first+6>();
+  const p::detail::NativeSearchStorage<Backend> state(backend);
   const auto tensor=backend.template native_member<3>();
   const auto reference_tensor=static_cast<typename Backend::structure_type*>(&backend)->template get<3>();
   static_assert(p::IsParticleSegment<std::decay_t<decltype(ids)>>::value,
@@ -39,7 +40,13 @@ void label_native_members(Backend& backend) {
     const int id=ids(pid);
     elements(pid)=id%3;next(pid)=id+100;faces(pid)=id+200;
     exits(pid)=id+300;done(pid)=id%2;
-    for(int d=0;d<3;++d){points(pid,d)=8.0*id+d;crossings(pid,d)=-8.0*id-d;}
+    state.entity_id(pid)=id+400;state.entity_dim(pid)=id%4;
+    state.contact_id(pid)=id+500;state.contact_dim(pid)=id%3;state.incoming(pid)=id+600;
+    for(int d=0;d<3;++d){
+      points(pid,d)=8.0*id+d;crossings(pid,d)=-8.0*id-d;
+      state.position(pid,d)=2.0*id+d;state.segment_origin(pid,d)=4.0*id+d;
+      state.segment_target(pid,d)=6.0*id+d;state.anchor(pid,d)=10.0*id+d;
+    }
     for(int a=0;a<2;++a)for(int b=0;b<3;++b){
       tensor(pid,a,b)=16.0*id+4*a+b;
       PS_ALWAYS_ASSERT(reference_tensor(pid,a,b)==16.0*id+4*a+b);
@@ -61,9 +68,16 @@ o::HostRead<o::GO> validate(PS* particles) {
     PS_ALWAYS_ASSERT(state.face(pid)==id+200);
     PS_ALWAYS_ASSERT(state.last_exit(pid)==id+300);
     PS_ALWAYS_ASSERT(state.done(pid)==id%2);
+    PS_ALWAYS_ASSERT(state.entity_id(pid)==id+400&&state.entity_dim(pid)==id%4);
+    PS_ALWAYS_ASSERT(state.contact_id(pid)==id+500&&state.contact_dim(pid)==id%3);
+    PS_ALWAYS_ASSERT(state.incoming(pid)==id+600);
     for(int d=0;d<3;++d){
       PS_ALWAYS_ASSERT(state.point(pid,d)==8.0*id+d);
       PS_ALWAYS_ASSERT(state.crossing(pid,d)==-8.0*id-d);
+      PS_ALWAYS_ASSERT(state.position(pid,d)==2.0*id+d);
+      PS_ALWAYS_ASSERT(state.segment_origin(pid,d)==4.0*id+d);
+      PS_ALWAYS_ASSERT(state.segment_target(pid,d)==6.0*id+d);
+      PS_ALWAYS_ASSERT(state.anchor(pid,d)==10.0*id+d);
     }
     for(int a=0;a<2;++a)for(int b=0;b<3;++b)
       PS_ALWAYS_ASSERT(tensor(pid,a,b)==16.0*id+4*a+b);

@@ -8,6 +8,11 @@ set(HEADERS
   pumipic_adjacency.tpp
   pumipic_search_storage.hpp
   pumipic_native_search_storage.hpp
+  pumipic_entity_tolerances.hpp
+  pumipic_entity_predicates.hpp
+  pumipic_entity_location.hpp
+  pumipic_entity_trace.hpp
+  pumipic_entity_event.hpp
   ParticleTracer.tpp
   pumipic_push.hpp
   pumipic_lb.hpp

@@ -47,11 +47,18 @@ struct NativeSearchStorage {
   using Point=decltype(native_search_member<first+5>(std::declval<Backend&>()));
   Integer element,next,face,last_exit,done;
   Point point,crossing;
+  Integer entity_id,entity_dim,contact_id,contact_dim,incoming;
+  Point position,segment_origin,segment_target,anchor;
   explicit NativeSearchStorage(Backend& backend):
     element(native_search_member<first>(backend)),next(native_search_member<first+1>(backend)),
     face(native_search_member<first+2>(backend)),last_exit(native_search_member<first+3>(backend)),
     done(native_search_member<first+4>(backend)),point(native_search_member<first+5>(backend)),
-    crossing(native_search_member<first+6>(backend)){}
+    crossing(native_search_member<first+6>(backend)),
+    entity_id(native_search_member<first+7>(backend)),entity_dim(native_search_member<first+8>(backend)),
+    contact_id(native_search_member<first+9>(backend)),contact_dim(native_search_member<first+10>(backend)),
+    incoming(native_search_member<first+11>(backend)),position(native_search_member<first+12>(backend)),
+    segment_origin(native_search_member<first+13>(backend)),
+    segment_target(native_search_member<first+14>(backend)),anchor(native_search_member<first+15>(backend)){}
 };
 
 // Public single-step entry points also accept a base pointer. Concrete tracing
