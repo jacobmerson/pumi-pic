@@ -1,4 +1,5 @@
 #include "particle_backend.hpp"
+#include "../search_member_readback.hpp"
 #include <Omega_h_build.hpp>
 #include <Omega_h_file.hpp>
 #include <pumipic_adjacency.hpp>
@@ -13,7 +14,7 @@
 
 namespace o=Omega_h;
 namespace p=pumipic;
-using Particle=p::MemberTypes<p::Vector3d,p::Vector3d,int>;
+using Particle=p::SearchMembers<p::MemberTypes<p::Vector3d,p::Vector3d,int>>;
 using PS=p::ParticleStructure<Particle>;
 
 double read_real(std::istream& in){
@@ -75,19 +76,19 @@ void trace(o::Mesh& mesh,unsigned request,std::istream& in,const std::string& ba
   auto initialize=PS_LAMBDA(int,int pid,bool mask){if(mask){slot[0]=pid;ids(pid)=20359;for(int d=0;d<3;++d){origin(pid,d)=da[d];target(pid,d)=db[d];}}};
   p::parallel_for(particles.get(),initialize,"geometry_initialize");
   const int native=o::HostRead<int>(slot)[0];if(native<0)throw std::runtime_error("particle allocation failed");
-  o::Write<int> parents,faces;o::Write<double> points;
+  p::SearchInteger<Particle> parents,faces;p::SearchPoint<Particle> points;
   // This is the public master API. No experimental walker or private predicate.
   const bool found=p::search_mesh(mesh,particles.get(),origin,target,ids,parents,bool(record),faces,points,384,0);
   o::Write<double> after(6);o::Write<int> active(1,0);
   auto gather=PS_LAMBDA(int,int pid,bool mask){if(mask){Kokkos::atomic_inc(&active[0]);for(int d=0;d<3;++d){after[d]=origin(pid,d);after[3+d]=target(pid,d);}}};
   p::parallel_for(particles.get(),gather,"geometry_export");
-  const o::HostRead<double> positions(after);const o::HostRead<int> hp(parents),hf(faces);
+  const o::HostRead<double> positions(after);const auto hp=search_field_host(parents),hf=search_field_host(faces);
   const int parent=native<hp.size()?hp[native]:-2,face=native<hf.size()?hf[native]:-1;
   std::cout<<"GEOMETRY_REPLY {\"request\":"<<request<<",\"ok\":true,\"found\":"<<(found?"true":"false")
     <<",\"active\":"<<o::HostRead<int>(active)[0]<<",\"seed\":"<<seed<<",\"parent\":"<<parent<<",\"face\":"<<face<<",\"origin_after\":[";
   for(int d=0;d<dim;++d){if(d)std::cout<<',';std::cout<<word(positions[d]);}
   std::cout<<"],\"target_after\":[";for(int d=0;d<dim;++d){if(d)std::cout<<',';std::cout<<word(positions[3+d]);}
-  std::cout<<"],\"point\":[";if(points.size()>=dim*(native+1)){const o::HostRead<double> hx(points);for(int d=0;d<dim;++d){if(d)std::cout<<',';std::cout<<word(hx[dim*native+d]);}}
+  std::cout<<"],\"point\":[";if(points.isAllocated()&&native<points.size()){const auto hx=search_field_host(points,dim);for(int d=0;d<dim;++d){if(d)std::cout<<',';std::cout<<word(hx[dim*native+d]);}}
   std::cout<<"],\"parent_vertices\":[";if(parent>=0&&parent<ne){for(int v=0;v<=dim;++v){if(v)std::cout<<',';point(std::cout,xyz,dim,cells[(dim+1)*parent+v]);}}
   std::cout<<"],\"face_vertices\":[";if(face>=0&&face<mesh.nents(dim-1)){const o::HostRead<int> verts(mesh.ask_verts_of(dim-1));for(int v=0;v<dim;++v){if(v)std::cout<<',';point(std::cout,xyz,dim,verts[dim*face+v]);}}
   std::cout<<"]}"<<std::endl;
