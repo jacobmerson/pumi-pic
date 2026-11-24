@@ -1,3 +1,10 @@
 /build/
 __pycache__/
 .hypothesis/
+/build-linux-*
+/spack-build-*/
+/spack-install-*/
+/spack/spack.lock
+/spack/.spack-env/
+/spack/cuda/spack.lock
+/spack/cuda/.spack-env/

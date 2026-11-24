@@ -15,11 +15,85 @@
 #include "pumipic_constants.hpp"
 #include "pumipic_kktypes.hpp"
 #include "pumipic_profiling.hpp"
+#include "pumipic_adjacency.hpp"
 
 namespace o = Omega_h;
 namespace ps = particle_structs;
 
 namespace pumipic {
+  // Cached affine coordinates are an interior fast path. Near entities and
+  // poorly conditioned cells still use the original predicates and recovery.
+  template <int Dim>
+  o::Reals compute_search_maps_dim(o::Mesh& mesh) {
+    constexpr int stride = Dim*(Dim+1)+2;
+    const auto vertices = mesh.ask_elem_verts();
+    const auto coordinates = mesh.coords();
+    o::Write<o::Real> maps(stride*mesh.nelems(),"search_affine_maps");
+    o::parallel_for(mesh.nelems(), OMEGA_H_LAMBDA(int e) {
+      const auto points = o::gather_vectors<Dim+1,Dim>(coordinates,
+          o::gather_verts<Dim+1>(vertices,e));
+      o::Matrix<Dim,Dim> basis;
+      for (int c=0;c<Dim;++c) basis[c] = points[c+1]-points[0];
+      const auto inverse = o::invert(basis);
+      o::Real basis_norm=0, inverse_norm=0;
+      for (int r=0;r<Dim;++r) {
+        o::Real a=0,b=0;
+        for (int c=0;c<Dim;++c) {
+          a += Kokkos::abs(basis[c][r]);
+          b += Kokkos::abs(inverse[c][r]);
+          maps[stride*e+r*Dim+c] = inverse[c][r];
+        }
+        basis_norm = Kokkos::max(basis_norm,a);
+        inverse_norm = Kokkos::max(inverse_norm,b);
+        maps[stride*e+Dim*Dim+r] = points[0][r];
+      }
+      maps[stride*e+Dim*(Dim+1)] = inverse_norm;
+      maps[stride*e+Dim*(Dim+1)+1] = basis_norm*inverse_norm;
+    },"search_compute_affine_maps");
+    return maps;
+  }
+
+  inline o::Reals compute_search_maps(o::Mesh& mesh) {
+    return mesh.dim()==2 ? compute_search_maps_dim<2>(mesh) : compute_search_maps_dim<3>(mesh);
+  }
+
+  template <int Dim>
+  OMEGA_H_DEVICE int search_map_location(const o::Reals& maps, int element,
+      const o::Vector<Dim>& point) {
+    if (!maps.size()) return 0;
+    constexpr int stride = Dim*(Dim+1)+2;
+    const auto condition = maps[stride*element+Dim*(Dim+1)+1];
+    if (!(condition > 0 && condition < 1e6)) return 0;
+    o::Vector<Dim> delta;
+    o::Real coordinate_scale=0;
+    for (int d=0;d<Dim;++d) {
+      const auto anchor = maps[stride*element+Dim*Dim+d];
+      delta[d] = point[d]-anchor;
+      coordinate_scale = Kokkos::max(coordinate_scale,Kokkos::abs(point[d])+Kokkos::abs(anchor));
+    }
+    // This margin only selects the fast path; it does not change tolerances
+    // used to classify particles near a face, edge, or vertex.
+    const auto margin = 1e-6 + 128*2.2204460492503131e-16*condition*
+        (1+maps[stride*element+Dim*(Dim+1)]*coordinate_scale);
+    o::Real first=1;
+    bool interior=true;
+    for (int r=0;r<Dim;++r) {
+      o::Real coordinate=0;
+      for (int c=0;c<Dim;++c) coordinate += maps[stride*element+r*Dim+c]*delta[c];
+      if (coordinate < -margin) return -1;
+      if (!(coordinate > margin)) interior=false;
+      first -= coordinate;
+    }
+    if (first < -margin) return -1;
+    return interior && first > margin ? 1 : 0;
+  }
+
+  template <int Dim>
+  OMEGA_H_DEVICE bool strictly_inside_search_map(const o::Reals& maps, int element,
+      const o::Vector<Dim>& point) {
+    return search_map_location(maps,element,point) == 1;
+  }
+
   OMEGA_H_DEVICE void barycentric_tri(
     const o::Real parentArea,
     const o::Matrix<TriDim, TriVerts> &faceCoords,
@@ -68,25 +142,42 @@ namespace pumipic {
   return 1; //success
 }
 
-  //Check that every particle is within the initial parent element
-  template <class ParticleType, typename Segment3d, typename SegmentInt>
-  o::LO check_initial_parents(o::Mesh mesh, ParticleStructure<ParticleType>* ptcls,
-                              Segment3d x_ps_orig, SegmentInt pids,
+  //Check that every particle is within the initial parent element. A particle
+  //that fails the check is usually sitting on a shared face with a barycentric
+  //coordinate that rounds slightly negative. A particle on a face can head into
+  //either of the two elements adjacent to it, so in 3D the element on the side
+  //of the destination is picked instead of blindly relocating or deleting it.
+  //Particles far from any face of the recorded element, or heading out of the
+  //domain over a boundary face, are deleted.
+  template <int Dim, class ParticleType, typename Origin, typename SegmentInt, typename Target>
+  o::LO check_initial_parents_dim(o::Mesh mesh, ParticleStructure<ParticleType>* ptcls,
+                              Origin x_ps_orig, Target x_ps_tgt, SegmentInt pids,
                               o::Write<o::LO> elem_ids, o::Write<o::LO> ptcl_done,
-                              o::Reals elmArea, const o::Real& tol, bool debug = false) {
-    const auto dim = mesh.dim();
+                              o::Reals elmArea, const o::Real& tol, bool debug = false,
+                              o::Reals search_maps = {},
+                              o::Write<o::LO> initialized_next = {}) {
+    constexpr int dim = Dim;
     const auto elm2verts = mesh.ask_elem_verts();
     const auto coords = mesh.coords();
+    const auto elm2faces = mesh.ask_down(dim, dim-1);
+    const auto elmDown = elm2faces.ab2b;
+    const auto faces2elms = mesh.ask_up(dim-1, dim);
+    const auto faces2elms_vals = faces2elms.ab2b;
+    const auto faces2elms_offsets = faces2elms.a2ab;
+    const auto verts2elems = mesh.ask_up(0, dim);
+    const auto verts2elems_vals = verts2elems.ab2b;
+    const auto verts2elems_offsets = verts2elems.a2ab;
     int rank;
     MPI_Comm_rank(mesh.comm()->get_impl(), &rank);
     Omega_h::Write<o::LO> numNotInElem(1, 0, "search_numNotInElem");
-    if (dim == 2) {
+    if constexpr (Dim == 2) {
       auto checkParent = PS_LAMBDA(const int e, const int pid, const int mask) {
         //inactive particle that is still moving to its target position
         if( mask > 0 && !ptcl_done[pid] ) {
           auto searchElm = elem_ids[pid];
           auto ptcl = pids(pid);
           OMEGA_H_CHECK(searchElm >= 0);
+          if (strictly_inside_search_map<2>(search_maps,searchElm,makeVector2(pid,x_ps_orig))) return;
           auto elmVerts = o::gather_verts<3>(elm2verts, searchElm);
           const auto elmCoords = o::gather_vectors<3,2>(coords, elmVerts);
           auto ptclOrigin = makeVector2(pid, x_ps_orig);
@@ -106,42 +197,119 @@ namespace pumipic {
             ptcl_done[pid] = 1;
           }
         } //if active
+        if (initialized_next.size()) initialized_next[pid] = elem_ids[pid];
       };
       parallel_for(ptcls, checkParent, "search_checkParent");
     }
-    else if (dim == 3) {
+    else if constexpr (Dim == 3) {
       auto checkParent = PS_LAMBDA(const int e, const int pid, const int mask) {
         if( mask > 0 && !ptcl_done[pid] ) {
           auto searchElm = elem_ids[pid];
-          auto ptcl = pids(pid);
           OMEGA_H_CHECK(searchElm >= 0);
+          if (strictly_inside_search_map<3>(search_maps,searchElm,makeVector3(pid,x_ps_orig))) return;
           auto elmVerts = o::gather_verts<4>(elm2verts, searchElm);
           const auto elmCoords = o::gather_vectors<4,3>(coords, elmVerts);
           auto ptclOrigin = makeVector3(pid, x_ps_orig);
+          auto ptclDest = makeVector3(pid, x_ps_tgt);
           Omega_h::Vector<4> bcc;
           barycentric_tet(elmArea[searchElm], elmCoords, ptclOrigin, bcc);
           if(!all_positive(bcc, tol)) {
-            if (debug) {
-              printInfo("%d Particle not in element! ptcl %d: %d elem %d => %d "
-                     "orig %.15f %.15f %.15f bcc %.15f %.15f %.15f %.15f\n",
-                     rank, pid, ptcl, e, searchElm,
-                     ptclOrigin[0], ptclOrigin[1], ptclOrigin[2],
-                     bcc[0], bcc[1], bcc[2], bcc[3]);
+            const o::LO min_bcc_idx = min_index(bcc, 4);
+            //Only recover particles that are essentially on the face with the
+            //most negative bcc (round-off); a large violation means the
+            //recorded element is genuinely wrong and the particle is deleted
+            if (bcc[min_bcc_idx] > -1e-2) { // ~0.17% of the element height
+              //A particle on a face can head into either of the two elements
+              //adjacent to it, so pick the one the destination lies in
+              const auto faces = o::gather_down<4>(elmDown, searchElm);
+              const o::LO face = faces[min_bcc_idx];
+              const auto first = faces2elms_offsets[face];
+              const auto last = faces2elms_offsets[face + 1];
+              o::LO otherElm = -1;
+              for (o::LO ai = first; ai < last; ++ai)
+                if (faces2elms_vals[ai] != searchElm)
+                  otherElm = faces2elms_vals[ai];
+              //signed distance of the destination from the face plane in the
+              //same winding as barycentric_tet (negative = beyond the face)
+              Omega_h::Few<Omega_h::Vector<DIM>, 3> abc;
+              get_face_from_face_index_of_tet(elmCoords, min_bcc_idx, abc);
+              const auto vab = abc[1] - abc[0];
+              const auto vac = abc[2] - abc[0];
+              const o::Real destSide = o::inner_product(ptclDest - abc[0],
+                                                        o::cross(vac, vab));
+              const o::Real originSide = bcc[min_bcc_idx] * elmArea[searchElm];
+              if (destSide < 0) {
+                if (otherElm != -1) {
+                  //heading into the adjacent element
+                  elem_ids[pid] = otherElm;
+                } else if (destSide < originSide) {
+                  //heading out of the domain over the boundary face
+                  Kokkos::atomic_add(&(numNotInElem[0]), 1);
+                  elem_ids[pid] = -1;
+                  ptcl_done[pid] = 1;
+                }
+                //else: zero-length move or heading back in over the boundary
+                //face; keep the recorded element
+              }
+              //else: heading into the recorded element; keep it
+            } else {
+              //The recorded element is genuinely wrong: a near-edge crossing
+              //in an earlier trace sent the particle to a wrong element where
+              //no exit face was found. Before giving up on the particle, look
+              //for the element containing the origin among the elements
+              //sharing a vertex with the recorded element (the true element
+              //is an edge neighbour of the element the trace stopped in).
+              o::LO foundElm = -1;
+              for (int vi = 0; vi < 4 && foundElm == -1; ++vi) {
+                const o::LO v = elmVerts[vi];
+                const auto first = verts2elems_offsets[v];
+                const auto last = verts2elems_offsets[v + 1];
+                for (o::LO ai = first; ai < last; ++ai) {
+                  const o::LO cand = verts2elems_vals[ai];
+                  if (cand == searchElm)
+                    continue;
+                  const auto candVerts = o::gather_verts<4>(elm2verts, cand);
+                  const auto candCoords =
+                      o::gather_vectors<4,3>(coords, candVerts);
+                  Omega_h::Vector<4> candBcc;
+                  if (barycentric_tet(elmArea[cand], candCoords, ptclOrigin,
+                                      candBcc) &&
+                      all_positive(candBcc, tol))
+                    foundElm = cand;
+                }
+              }
+              if (foundElm != -1) {
+                elem_ids[pid] = foundElm;
+              } else {
+                Kokkos::atomic_add(&(numNotInElem[0]), 1);
+                elem_ids[pid] = -1;
+                ptcl_done[pid] = 1;
+              }
             }
-            Kokkos::atomic_add(&(numNotInElem[0]), 1);
-            elem_ids[pid] = -1;
-            ptcl_done[pid] = 1;
           }
         } //if active
+        if (initialized_next.size()) initialized_next[pid] = elem_ids[pid];
       };
       parallel_for(ptcls, checkParent, "search_checkParent");
     }
     Omega_h::HostWrite<o::LO> numNotInElem_h(numNotInElem);
     if (numNotInElem_h[0] > 0) {
       printError( "[WARNING] Rank %d: %d particles are not located in their "
-              "starting elements. Deleting them...\n", rank, numNotInElem_h[0]);
+              "starting elements and could not be recovered. Deleting them...\n",
+              rank, numNotInElem_h[0]);
     }
     return numNotInElem_h[0];
+  }
+
+  template <class ParticleType, typename Origin, typename SegmentInt, typename Target>
+  o::LO check_initial_parents(o::Mesh mesh, ParticleStructure<ParticleType>* ptcls,
+                              Origin x_ps_orig, Target x_ps_tgt, SegmentInt pids,
+                              o::Write<o::LO> elem_ids, o::Write<o::LO> ptcl_done,
+                              o::Reals elmArea, const o::Real& tol, bool debug = false,
+                              o::Reals search_maps = {}) {
+    if (mesh.dim() == 2) return check_initial_parents_dim<2>(mesh, ptcls, x_ps_orig, x_ps_tgt, pids, elem_ids, ptcl_done, elmArea, tol, debug, search_maps);
+    OMEGA_H_CHECK(mesh.dim() == 3);
+    return check_initial_parents_dim<3>(mesh, ptcls, x_ps_orig, x_ps_tgt, pids, elem_ids, ptcl_done, elmArea, tol, debug, search_maps);
   }
 
   // Uses Moller Trumbore line triangle intersection method
@@ -159,6 +327,12 @@ namespace pumipic {
     const o::Vector<3> edge2 = faceVerts[vtx2] - faceVerts[0];
     const o::Vector<3> displacement = dest-orig;
     const o::Real seg_length = o::norm(displacement);
+    if (seg_length == 0) {
+      xpoint = orig;
+      intersection_parametric_coord = 0;
+      dproj = closeness = 0;
+      return false;
+    }
     const o::Vector<3> dir = displacement/seg_length;
     const o::Vector<3> faceNorm = o::cross(edge2, edge1);
     const o::Vector<3> pvec = o::cross(dir, edge2);
@@ -217,199 +391,308 @@ namespace pumipic {
     return det >= tol && s >= -tol && s <= det+tol && t >= -tol && t <= det+tol;
   }
 
-  OMEGA_H_DEVICE o::LO find_exit_face_bcc_3d(const o::Real elmArea, const o::Matrix<3, 4>& elmCoords,
-                                             const o::Vector<3>& ptclOrigin, o::LO& ptcl_done) {
-    Omega_h::Vector<4> bcc;
-    barycentric_tet(elmArea, elmCoords, ptclOrigin, bcc);
-    auto isDestInParentElm = all_positive(bcc);
-    ptcl_done = isDestInParentElm;
-    //Find min and set exit face
-    return min_index(bcc, 4);
+  // Select an edge actually crossed by the segment, rather than a direction
+  // inferred from the destination. Shared by the batch and device point APIs.
+  OMEGA_H_DEVICE o::LO find_segment_exit_edge(
+      const o::Matrix<2, 3>& triangle, const o::Vector<2>& origin,
+      const o::Vector<2>& target, o::LO previous_side, o::Real tol,
+      o::Vector<2>& point) {
+    const auto ab = triangle[1] - triangle[0];
+    const auto ac = triangle[2] - triangle[0];
+    const bool flip = ab[0] * ac[1] - ab[1] * ac[0] < 0;
+    o::LO selected = -1;
+    point = target;
+    if (o::inner_product(target - origin, target - origin) == 0) return -1;
+    for (int side = 0; side < 3; ++side) {
+      if (side == previous_side) continue;
+      const auto a = o::simplex_down_template(2, 1, side, 0);
+      const auto b = o::simplex_down_template(2, 1, side, 1);
+      o::Few<o::Vector<2>, 2> edge;
+      edge[0] = triangle[a];
+      edge[1] = triangle[b];
+      o::Vector<2> candidate;
+      if (!line_edge_2d(edge, origin, target, candidate, tol, flip)) continue;
+      selected = side;
+      point = candidate;
+    }
+    return selected;
   }
-  
 
-  template <class ParticleType, typename Segment3d>
-  void find_exit_face(o::Mesh mesh, ParticleStructure<ParticleType>* ptcls,
-                      Segment3d x_ps_orig, Segment3d x_ps_tgt,
+  enum class SearchPointOutput { all, boundary, none };
+  enum class SearchAdvanceMode { callback, legacy, remove_on_exit };
+
+  struct SearchGeometryOptions {
+    bool check_destination = false;
+    LegacySearchKind kind = LegacySearchKind::two_dimensional;
+    SearchPointOutput points = SearchPointOutput::all;
+    SearchAdvanceMode advance = SearchAdvanceMode::callback;
+    o::Write<o::LO> failures;
+    bool record_faces = false;
+  };
+
+  struct NoSearchAdvance {
+    OMEGA_H_DEVICE void operator()(int) const {}
+  };
+
+  template <int Dim>
+  struct NativeSearchAdvance {
+    o::Adj upward;
+    o::Write<o::LO> elements, next, faces, exits, done;
+    SearchGeometryOptions options;
+    bool find_neighbor;
+
+    OMEGA_H_DEVICE void operator()(int pid) const {
+      if (done[pid]) return;
+      const auto current = elements[pid];
+      const auto exit = exits[pid];
+      const bool legacy = options.advance == SearchAdvanceMode::legacy;
+      if (legacy && exit == -1) {
+        Kokkos::atomic_add(&options.failures[0],1);
+        next[pid] = current;
+        done[pid] = 1;
+        return;
+      }
+      if (find_neighbor && exit != -1) {
+        const auto first = upward.a2ab[exit];
+        const auto count = upward.a2ab[exit+1]-first;
+        if (count == 1) next[pid] = -1;
+        else if (count == 2) {
+          const auto a = upward.ab2b[first];
+          const auto b = upward.ab2b[first+1];
+          OMEGA_H_CHECK(a != b && (a == current || b == current));
+          next[pid] = a == current ? b : a;
+        } else OMEGA_H_CHECK(false);
+      }
+      const auto destination = !legacy && exit == -1 ? current : next[pid];
+      const bool outside = destination == -1;
+      if (legacy) {
+        if constexpr (Dim == 3) if (outside) faces[pid] = exit;
+      } else if (options.record_faces) faces[pid] = outside ? exit : -1;
+      elements[pid] = destination;
+      done[pid] = outside || (!legacy && exit == -1);
+    }
+  };
+
+  template <int Dim, class ParticleType>
+  void apply_search_advance(o::Mesh& mesh, ParticleStructure<ParticleType>* particles,
+      o::Write<o::LO> elements, o::Write<o::LO> next, o::Write<o::LO> faces,
+      o::Write<o::LO> exits, o::Write<o::LO> done, SearchGeometryOptions options) {
+    const NativeSearchAdvance<Dim> advance{mesh.ask_up(Dim-1,Dim),
+        elements,next,faces,exits,done,options,false};
+    auto handle = PS_LAMBDA(int, int pid, bool mask) { if (mask) advance(pid); };
+    parallel_for(particles,handle,"search_advance");
+  }
+
+  template <class ParticleType, typename Origin>
+  struct LegacySurfaceIntersection;
+
+  template <typename Func>
+  SearchGeometryOptions search_geometry_options(const Func&) { return {}; }
+
+  template <class ParticleType, typename Origin>
+  SearchGeometryOptions search_geometry_options(
+      const LegacySurfaceIntersection<ParticleType, Origin>& policy);
+
+  template <int Dim, typename Target>
+  OMEGA_H_DEVICE bool legacy_destination_contained(const o::LOs& vertices,
+      const o::Reals& coordinates, LegacySearchKind kind,
+      o::LO element, int pid, const Target& target) {
+    if constexpr (Dim == 2) {
+      const auto triangle = o::gather_vectors<3,2>(coordinates,
+          o::gather_verts<3>(vertices,element));
+      return all_positive(o::barycentric_from_global<2,2>(makeVector2(pid,target),triangle));
+    } else {
+      if (kind == LegacySearchKind::three_dimensional)
+        return isPointWithinElemTet(vertices,coordinates,makeVector3(pid,target),element,1e-20);
+      const auto tetrahedron = o::gather_vectors<4,3>(coordinates,
+          o::gather_verts<4>(vertices,element));
+      o::Vector<4> bcc;
+      find_barycentric_tet(tetrahedron,makeVector3(pid,target),bcc);
+      return all_positive(bcc,1e-10);
+    }
+  }
+
+  template <int Dim, class ParticleType, typename Origin, typename Target,
+      typename Advance = NoSearchAdvance>
+  void find_exit_face_dim(o::Mesh mesh, ParticleStructure<ParticleType>* ptcls,
+                      Origin x_ps_orig, Target x_ps_tgt,
                       o::Write<o::LO> elem_ids, o::Write<o::LO> ptcl_done,
-                      o::Reals elmArea, bool useBcc, o::Write<o::LO> lastExit,
-                      o::Write<o::Real> xPoints, const o::Real& tol) {
-    const auto dim = mesh.dim();
+                      o::Write<o::LO> lastExit,
+                      o::Write<o::Real> xPoints, const o::Real& tol,
+                      SearchGeometryOptions options = {}, o::Reals search_maps = {},
+                      Advance advance = {}) {
+    constexpr int dim = Dim;
     const auto elm2verts = mesh.ask_elem_verts();
     const auto coords = mesh.coords();
     const auto elm2faces = mesh.ask_down(dim, dim-1);
     const auto elmDown = elm2faces.ab2b;
 
-    if (useBcc) {
-      if (dim == 2) {
-        auto findExitFace = PS_LAMBDA(const int, const int pid, const int mask) {
-          if( mask > 0 && !ptcl_done[pid] ) {
-            auto searchElm = elem_ids[pid];
-            OMEGA_H_CHECK(searchElm >= 0);
-            //Calculate BCC
-            auto elmVerts = o::gather_verts<3>(elm2verts, searchElm);
-            const auto elmCoords = o::gather_vectors<3,2>(coords, elmVerts);
-            auto ptclOrigin = makeVector2(pid, x_ps_tgt);
-            Omega_h::Vector<3> faceBcc;
-            barycentric_tri(elmArea[searchElm], elmCoords, ptclOrigin, faceBcc);
-            auto isDestInParentElm = all_positive(faceBcc);
-            ptcl_done[pid] = isDestInParentElm;
-            //Find min and set exit edge
-            const int idx = min3(faceBcc);
-            const auto edges = o::gather_down<3>(elmDown, searchElm);
-            lastExit[pid] = edges[idx];
+    const auto bridgeVerts =  mesh.ask_verts_of(dim-1);
+    const o::LOs boundary_offsets = options.points == SearchPointOutput::boundary ?
+        mesh.ask_up(dim-1,dim).a2ab : o::LOs();
+    //Use line face intersection to determine exit face
+    if constexpr (Dim == 2) {
+      auto findExitFace = PS_LAMBDA(const lid_t, const lid_t ptcl, const bool mask) {
+        if (mask > 0 && !ptcl_done[ptcl]) {
+          const auto searchElm = elem_ids[ptcl];
+          OMEGA_H_CHECK(searchElm >= 0);
+          const auto dest = makeVector2(ptcl, x_ps_tgt);
+          const auto destination_location = search_map_location<2>(search_maps,searchElm,dest);
+          if (destination_location == 1) {
+            if (options.check_destination) ptcl_done[ptcl] = 1;
+            else lastExit[ptcl] = -1;
+            advance(ptcl);
+            return;
           }
-        };
-        parallel_for(ptcls, findExitFace, "search_findExitFace_bcc_2d");
-      }
-      else if (dim == 3) {
-        auto findExitFace = PS_LAMBDA(const int e, const int pid, const int mask) {
-          if( mask > 0 && !ptcl_done[pid] ) {
-            auto searchElm = elem_ids[pid];
-            OMEGA_H_CHECK(searchElm >= 0);
-            auto elmVerts = o::gather_verts<4>(elm2verts, searchElm);
-            const auto elmCoords = o::gather_vectors<4,3>(coords, elmVerts);
-            auto ptclOrigin = makeVector3(pid, x_ps_tgt);
-            const o::LO face_id = find_exit_face_bcc_3d(elmArea[searchElm], elmCoords, ptclOrigin, ptcl_done[pid]);
-            const auto faces = o::gather_down<4>(elmDown, searchElm);
-            lastExit[pid] = faces[face_id];
+          if (options.check_destination && destination_location == 0 && legacy_destination_contained<2>(
+              elm2verts,coords,options.kind,searchElm,ptcl,x_ps_tgt)) {
+            ptcl_done[ptcl] = 1;
+            return;
           }
-        };
-        parallel_for(ptcls, findExitFace, "search_findExitFace_bcc_3d");
-      }
+          const auto faceVerts = o::gather_verts<3>(elm2verts, searchElm);
+          const auto faceCoords = o::gather_vectors<3,2>(coords, faceVerts);
+          const auto orig = makeVector2(ptcl, x_ps_orig);
+          const auto edge_ids = o::gather_down<3>(elmDown, searchElm);
+          o::LO previous_side = -1;
+          for (int side = 0; side < 3; ++side)
+            if (edge_ids[side] == lastExit[ptcl]) previous_side = side;
+          o::Vector<2> point;
+          const auto side = find_segment_exit_edge(faceCoords, orig, dest,
+                                                    previous_side, tol, point);
+          lastExit[ptcl] = side == -1 ? -1 : edge_ids[side];
+          // Fuad's 2D API retains the last crossing when no further side is hit.
+          if (side != -1 && options.points == SearchPointOutput::all) {
+            xPoints[2*ptcl] = point[0];
+            xPoints[2*ptcl+1] = point[1];
+          }
+          advance(ptcl);
+        }
+      };
+      parallel_for(ptcls, findExitFace, "search_findExitFace_intersect_2d");
     }
-    else {
-      const auto bridgeVerts =  mesh.ask_verts_of(dim-1);
-      //Use line face intersection to determine exit face
-      if (dim == 2) {
-        auto findExitFace = PS_LAMBDA(const lid_t, const lid_t ptcl, const bool mask) {
-          if (mask > 0 && !ptcl_done[ptcl]) {
-            const auto searchElm = elem_ids[ptcl];
-            OMEGA_H_CHECK(searchElm >= 0);
-            const auto faceVerts = o::gather_verts<3>(elm2verts, searchElm);
-            const auto faceCoords = o::gather_vectors<3,2>(coords, faceVerts);
-            const auto dest = makeVector2(ptcl, x_ps_tgt);
-            const auto orig = makeVector2(ptcl, x_ps_orig);
-            const auto edge_ids = o::gather_down<3>(elmDown, searchElm);
-            auto xpts = o::zero_vector<2>();
-            const o::LO prevExit = lastExit[ptcl];
-            lastExit[ptcl] = -1;
-            for(int ei=0; ei<3; ++ei) {
-              const auto edge_id = edge_ids[ei];
-              if (edge_id == prevExit)
-                continue;
-              const auto ev2v = o::gather_verts<2>(bridgeVerts, edge_id);
-              const auto edge = o::gather_vectors<2, 2>(coords, ev2v);
-              const o::LO flip = isFaceFlipped(ei, ev2v, faceVerts);
-              const bool success = line_edge_2d(edge, orig, dest, xpts, tol, flip);
-              if (success) {
-                lastExit[ptcl] = edge_id;
-                xPoints[2*ptcl] = xpts[0]; xPoints[2*ptcl+1] = xpts[1];
-              }
+    else if constexpr (Dim == 3) {
+      auto findExitFace = PS_LAMBDA(const lid_t, const lid_t ptcl, const bool mask) {
+        if (mask > 0 && !ptcl_done[ptcl]) {
+          const auto searchElm = elem_ids[ptcl];
+          OMEGA_H_CHECK(searchElm >= 0);
+          const auto dest = makeVector3(ptcl, x_ps_tgt);
+          const auto destination_location = search_map_location<3>(search_maps,searchElm,dest);
+          if (destination_location == 1) {
+            if (options.check_destination) ptcl_done[ptcl] = 1;
+            else {
+              lastExit[ptcl] = -1;
+              if (options.points == SearchPointOutput::all)
+                for (int d=0;d<3;++d) xPoints[3*ptcl+d] = dest[d];
             }
-            ptcl_done[ptcl] = (lastExit[ptcl] == -1);
+            advance(ptcl);
+            return;
           }
-        };
-        parallel_for(ptcls, findExitFace, "search_findExitFace_intersect_2d");
-      }
-      else if (dim == 3) {
-        auto findExitFace = PS_LAMBDA(const lid_t, const lid_t ptcl, const bool mask) {
-          if (mask > 0 && !ptcl_done[ptcl]) {
-            const auto searchElm = elem_ids[ptcl];
-            OMEGA_H_CHECK(searchElm >= 0);
-            const auto tetv2v = o::gather_verts<4>(elm2verts, searchElm);
-              const auto tetCoords = o::gather_vectors<4,3>(coords, tetv2v);
-            const auto dest = makeVector3(ptcl, x_ps_tgt);
-            const auto orig = makeVector3(ptcl, x_ps_orig);
-            const auto face_ids = o::gather_down<4>(elmDown, searchElm);
-            auto xpts = o::zero_vector<3>();
-            const o::LO prevExit = lastExit[ptcl];
-            lastExit[ptcl] = -1;
-            o::Real quality = -1;
-            o::LO bestFace = -1;
-            for(int fi=0; fi<4; ++fi) {
-              const auto face_id = face_ids[fi];
-              if (face_id == prevExit)
-                continue;
-              const auto fv2v = o::gather_verts<3>(bridgeVerts, face_id);
-              const auto face = o::gather_vectors<3,3>(coords, fv2v);
-              const o::LO flip = isFaceFlipped(fi, fv2v, tetv2v);
-              o::Real dproj;
-              o::Real closeness;
-              o::Real intersection_parametric_coord;
-              const bool success = ray_intersects_triangle(face, orig, dest, xpts, tol, flip, dproj,
-                                                           closeness, intersection_parametric_coord);
-              if (success) {
-                lastExit[ptcl] = face_id;
-                xPoints[3*ptcl] = xpts[0]; xPoints[3*ptcl + 1] = xpts[1]; xPoints[3*ptcl + 2] = xpts[2];
+          if (options.check_destination && destination_location == 0 && legacy_destination_contained<3>(
+              elm2verts,coords,options.kind,searchElm,ptcl,x_ps_tgt)) {
+            ptcl_done[ptcl] = 1;
+            return;
+          }
+          const auto tetv2v = o::gather_verts<4>(elm2verts, searchElm);
+            const auto tetCoords = o::gather_vectors<4,3>(coords, tetv2v);
+          const auto orig = makeVector3(ptcl, x_ps_orig);
+          const auto face_ids = o::gather_down<4>(elmDown, searchElm);
+          auto xpts = o::zero_vector<3>();
+          auto bestPoint = o::zero_vector<3>();
+          const o::LO prevExit = lastExit[ptcl];
+          o::LO selectedFace = -1;
+          o::Real bestInteriority = -1e30;
+          for(int fi=0; fi<4; ++fi) {
+            const auto face_id = face_ids[fi];
+            if (face_id == prevExit)
+              continue;
+            const auto fv2v = o::gather_verts<3>(bridgeVerts, face_id);
+            const auto face = o::gather_vectors<3,3>(coords, fv2v);
+            const o::LO flip = isFaceFlipped(fi, fv2v, tetv2v);
+            o::Real dproj;
+            o::Real closeness;
+            o::Real intersection_parametric_coord;
+            const bool success = line_segment_intersects_triangle(face, orig, dest, xpts, tol, flip, dproj,
+                                                         closeness, intersection_parametric_coord);
+            if (success) {
+              //A ray passing within tolerance of an element edge (or vertex)
+              //makes several faces report an intersection. The true exit
+              //face is the one whose triangle contains the crossing point in
+              //its interior, so pick the face with the most interior
+              //crossing instead of the last successful face.
+              Omega_h::Vector<3> faceBcc;
+              o::Real interiority = -1.0;
+              if (find_barycentric_tri_simple(face, xpts, faceBcc)) {
+                interiority = Kokkos::min(Kokkos::min(faceBcc[0], faceBcc[1]),
+                                          faceBcc[2]);
               }
-              if (dproj > -tol && (quality < 0 || closeness < quality) && lastExit[ptcl] == -1) {
-                quality = closeness;
-                bestFace = face_id;
-                xPoints[3*ptcl] = xpts[0]; xPoints[3*ptcl + 1] = xpts[1]; xPoints[3*ptcl + 2] = xpts[2];
+              if (interiority > bestInteriority) {
+                bestInteriority = interiority;
+                selectedFace = face_id;
+                bestPoint = xpts;
               }
             }
+          }
 
-            //If line intersection fails then use BCC method
-            if (lastExit[ptcl] == -1) {              
-                lastExit[ptcl] = bestFace;
-            }
-            ptcl_done[ptcl] = (lastExit[ptcl] == -1);
+          lastExit[ptcl] = selectedFace;
+          if (options.points == SearchPointOutput::all) {
+            const auto point = selectedFace == -1 ? dest : bestPoint;
+            for (int d = 0; d < 3; ++d) xPoints[3*ptcl+d] = point[d];
+          } else if (options.points == SearchPointOutput::boundary && selectedFace != -1 &&
+              boundary_offsets[selectedFace+1] - boundary_offsets[selectedFace] == 1) {
+            for (int d = 0; d < 3; ++d) xPoints[3*ptcl+d] = bestPoint[d];
           }
-        };
-        parallel_for(ptcls, findExitFace, "search_findExitFace_intersect_3d");
-      }
+          advance(ptcl);
+        }
+      };
+      parallel_for(ptcls, findExitFace, "search_findExitFace_intersect_3d");
     }
   }
 
-  template <typename ParticleType, typename Segment3d>
-  void check_model_intersection(o::Mesh mesh, ParticleStructure<ParticleType>* ptcls,
-                                Segment3d x_ps_orig, Segment3d x_ps_tgt,
-                                o::Write<o::LO> elem_ids, o::Write<o::LO> ptcl_done,
-                                o::Write<o::LO> lastExit, o::Bytes side_is_exposed,
-                                bool requireIntersection,
-                                o::Write<o::LO> xFace) {
-    auto checkExposedEdges = PS_LAMBDA(const int e, const int pid, const int mask) {
-      if( mask > 0 && !ptcl_done[pid] ) {
-        assert(lastExit[pid] != -1);
-        const o::LO bridge = lastExit[pid];
-        const bool exposed = side_is_exposed[bridge];
-        ptcl_done[pid] = exposed;
-        if (exposed && requireIntersection) {
-          xFace[pid] = lastExit[pid];
-        }
-        else {
-          elem_ids[pid] = exposed ? -1 : elem_ids[pid]; //leaves domain if exposed
-        }
-      }
-    };
-    parallel_for(ptcls, checkExposedEdges, "pumipic_checkExposedEdges");
+  template <class ParticleType, typename Origin, typename Target>
+  void find_exit_face(o::Mesh mesh, ParticleStructure<ParticleType>* ptcls,
+                      Origin x_ps_orig, Target x_ps_tgt,
+                      o::Write<o::LO> elem_ids, o::Write<o::LO> ptcl_done,
+                      o::Write<o::LO> lastExit,
+                      o::Write<o::Real> xPoints, const o::Real& tol,
+                      SearchGeometryOptions options = {}, o::Reals search_maps = {}) {
+    if (mesh.dim() == 2) find_exit_face_dim<2>(mesh, ptcls, x_ps_orig, x_ps_tgt, elem_ids, ptcl_done, lastExit, xPoints, tol, options, search_maps);
+    else {
+      OMEGA_H_CHECK(mesh.dim() == 3);
+      find_exit_face_dim<3>(mesh, ptcls, x_ps_orig, x_ps_tgt, elem_ids, ptcl_done, lastExit, xPoints, tol, options, search_maps);
+    }
   }
 
   template <class ParticleType>
-  void set_new_element(o::Mesh& mesh, ParticleStructure<ParticleType>* ptcls,
-                       o::Write<o::LO> elem_ids, o::LOs ptcl_done,
-                       o::Write<o::LO> lastExit) {
+  void find_next_element(o::Mesh& mesh, ParticleStructure<ParticleType>* ptcls,
+                         o::Write<o::LO> elem_ids, o::Write<o::LO> next_element, o::LOs ptcl_done,
+                         o::Write<o::LO> lastExit) {
     int dim = mesh.dim();
     const auto faces2elms = mesh.ask_up(dim-1, dim);
     auto e2f_vals = faces2elms.ab2b; // CSR value array
     auto e2f_offsets = faces2elms.a2ab; // CSR offset array, index by mesh edge ids
     auto setNextElm = PS_LAMBDA(const int& e, const int& pid, const int& mask) {
       if( mask > 0 && !ptcl_done[pid] ) {
-        auto searchElm = elem_ids[pid];
         auto bridge = lastExit[pid];
-        auto e2f_first = e2f_offsets[bridge];
-        #ifdef _DEBUG
-          auto e2f_last = e2f_offsets[bridge+1];
-          auto upFaces = e2f_last - e2f_first;
-          assert(upFaces==2);
-        #endif
-        auto faceA = e2f_vals[e2f_first];
-        auto faceB = e2f_vals[e2f_first+1];
-        assert(faceA != faceB);
-        assert(faceA == searchElm || faceB == searchElm);
-        auto nextElm = (faceA == searchElm) ? faceB : faceA;
-        elem_ids[pid] = nextElm;
+        if (bridge != -1) {
+            auto searchElm = elem_ids[pid];
+            auto e2f_first = e2f_offsets[bridge];
+            auto e2f_last = e2f_offsets[bridge+1];
+            auto upFaces = e2f_last - e2f_first;
+            if (upFaces == 1) { // particle at Geometry boundary
+                next_element[pid] = -1;
+            }
+            else if (upFaces==2) { // particle at element boundary to enter next element
+                assert(upFaces == 2);
+                auto faceA = e2f_vals[e2f_first];
+                auto faceB = e2f_vals[e2f_first + 1];
+                assert(faceA != faceB);
+                assert(faceA == searchElm || faceB == searchElm);
+                auto nextElm = (faceA == searchElm) ? faceB : faceA;
+                next_element[pid] = nextElm;
+            } else {
+                OMEGA_H_CHECK_PRINTF(false, "Found invalid number of adjacent elements %d\n", upFaces);
+            }
+        }
       }
     };
     parallel_for(ptcls, setNextElm, "pumipic_setNextElm");
@@ -419,8 +702,8 @@ namespace pumipic {
   o::Real compute_tolerance_from_area(Array elmArea) {
     o::Real min_area;
     Kokkos::parallel_reduce(elmArea.size(), OMEGA_H_LAMBDA(const o::LO elm, o::Real& area) {
-        if (elmArea[elm] < area)
-          area = elmArea[elm];
+        if (Kokkos::fabs(elmArea[elm]) < area)
+          area = Kokkos::fabs(elmArea[elm]);
       }, Kokkos::Min<o::Real>(min_area));
     o::Real tol = Kokkos::max(1e-15 / min_area, 1e-8);
     printInfo("Min area is: %.15f, Planned tol is %.15f\n", min_area, tol);
@@ -436,7 +719,7 @@ namespace pumipic {
   * the exit face ids for the particles that leave the domain, and the last intersection point for 
   * the particles.
   *
-  * Note: Particle trajectories are considered as rays (not line segments).
+  * Every search follows a line segment. requireIntersection only controls returned intersection arrays.
   *
   *
   * @tparam ParticleType Particle type
@@ -449,31 +732,41 @@ namespace pumipic {
   * @param x_ps_tgt Particle target position
   * @param pids Particle ids
   * @param elem_ids Paricle parent element ids
+  * @param next_element Next element over the exit face
   * @param requireIntersection True if intersection is required
   * @param inter_faces Exit faces for particles at domain boundary
   * @param inter_points Stores intersection points for particles at each face
   * @param looplimit Maximum number of iterations
   * @param debug True if debug information is printed
   * @param func Callable object to handle particles at element sides or destination
+  * @param elmArea Element areas/volumes based on the mesh dimension
+  * @param pctl_done if particle done (internal state) if not sure, pass empty array of size 0
+  * @param given_tol Tolerance for intersection. If not positive, it is computed from the minimum element area
   * @return True if all particles are found at destination or left domain
   */
-  template <class ParticleType, typename Segment3d, typename SegmentInt, typename Func>
-  bool trace_particle_through_mesh(o::Mesh& mesh, ParticleStructure<ParticleType>* ptcls,
-                   Segment3d x_ps_orig, Segment3d x_ps_tgt, SegmentInt pids,
+  template <int Dim, class ParticleType, typename Origin, typename SegmentInt, typename Func, typename Target>
+  bool trace_particle_through_mesh_dim(o::Mesh& mesh, ParticleStructure<ParticleType>* ptcls,
+                   Origin x_ps_orig, Target x_ps_tgt, SegmentInt pids,
                    o::Write<o::LO>& elem_ids,
+                   o::Write<o::LO>& next_element,
                    bool requireIntersection,
                    o::Write<o::LO>& inter_faces,
                    o::Write<o::Real>& inter_points,
+                   o::Write<o::LO>& lastExit,
                    int looplimit,
                    bool debug,
-                   Func& func) {
+                   Func& func,
+                   o::Reals& elmArea,
+                   o::Write<o::LO>& ptcl_done,
+                   std::optional<o::Real> given_tol = std::nullopt,
+                   o::Reals search_maps = {}) {
     static_assert(
         std::is_invocable_r_v<
             void, Func, o::Mesh &, ParticleStructure<ParticleType> *,
-            o::Write<o::LO> &, o::Write<o::LO> &, o::Write<o::LO> &,
+            o::Write<o::LO> &, o::Write<o::LO> &, o::Write<o::LO> &, o::Write<o::LO> &,
             o::Write<o::Real> &, o::Write<o::LO> &,
-            Segment3d, Segment3d>,
-        "Functional must accept <mesh> <ps> <elem_ids> <inter_faces> <lastExit> <inter_points> <ptcl_done> <x_ps_orig> <x_ps_tgt>\n");
+            Origin, Target>,
+        "Functional must accept <mesh> <ps> <elem_ids> <next_element> <inter_faces> <lastExit> <inter_points> <ptcl_done> <x_ps_orig> <x_ps_tgt>\n");
 
     //Initialize timer
     const auto btime = pumipic_prebarrier(mesh.comm()->get_impl());
@@ -482,56 +775,45 @@ namespace pumipic {
 
     //Initial setup
     const auto psCapacity = ptcls->capacity();
-    // True if particle has reached new parent element
-    o::Write<o::LO> ptcl_done(psCapacity, 0, "search_ptcl_done");
-    // Store the last exit face
-    o::Write<o::LO> lastExit(psCapacity,-1, "search_last_exit");
-    const auto elmArea = measure_elements_real(&mesh);
-    bool useBcc = !requireIntersection;
-    o::Real tol = compute_tolerance_from_area(elmArea);
+    if (!search_maps.size()) search_maps = compute_search_maps_dim<Dim>(mesh);
+
+    if (lastExit.size() == 0){
+        lastExit = Omega_h::Write<Omega_h::LO>(psCapacity, "search_last_exit");
+    }
+
+    o::Real tol = 0;
+    if (!given_tol.has_value() || given_tol.value() <= 0) {
+        tol = compute_tolerance_from_area(elmArea);
+    } else {
+        tol = given_tol.value();
+    }
     
     int rank;
     MPI_Comm_rank(mesh.comm()->get_impl(), &rank);
     
-    const auto dim = mesh.dim();
-    const auto edges2faces = mesh.ask_up(dim-1, dim);
-    const auto side_is_exposed = mark_exposed_sides(&mesh);
-    const auto faces2verts = mesh.ask_elem_verts();
-    const auto coords = mesh.coords();
-    const auto edge_verts =  mesh.ask_verts_of(dim - 1);
-    
-    //Setup the output information
-    if (elem_ids.size() == 0) {
-      //Setup new parent id arrays
-      elem_ids = o::Write<o::LO>(psCapacity, -1, "search_elem_ids");
-      auto setInitial = PS_LAMBDA(const int e, const int pid, const int mask) {
-        if(mask) {
-          elem_ids[pid] = e;
-        }
-        else
-          ptcl_done[pid] = 1;
-      };
-      parallel_for(ptcls, setInitial, "search_setInitial");
-    }
-    else {
-      auto setInitial = PS_LAMBDA(const int e, const int pid, const int mask) {
-        if((mask && elem_ids[pid] == -1) || (!mask))
-          ptcl_done[pid] = 1;
-      };
-      parallel_for(ptcls, setInitial, "search_setInitial");
-    }
-
-    //Finish particles that didn't move
-    auto finishUnmoved = PS_LAMBDA(const int e, const int pid, const int mask) {
-      if  (mask){
-        const o::Vector<3> start = makeVector3(pid, x_ps_orig);
-        const o::Vector<3> end = makeVector3(pid, x_ps_tgt);
-        if (o::norm(end - start) < tol)
-          ptcl_done[pid] = 1;
-      }
+    constexpr int dim = Dim;
+    OMEGA_H_CHECK(mesh.dim() == 2 || mesh.dim() == 3);
+    const bool initialize_parents = elem_ids.size() == 0;
+    if (initialize_parents)
+      elem_ids = o::Write<o::LO>(psCapacity, "search_elem_ids");
+    const bool initialize_done = ptcl_done.size() == 0;
+    if (initialize_done)
+      ptcl_done = o::Write<o::LO>(psCapacity, "search_ptcl_done");
+    if (next_element.size() == 0)
+      next_element = o::Write<o::LO>(psCapacity, "next_element");
+    OMEGA_H_CHECK(elem_ids.size() == psCapacity && ptcl_done.size() == psCapacity);
+    OMEGA_H_CHECK(next_element.size() == psCapacity && lastExit.size() == psCapacity);
+    auto initialize = PS_LAMBDA(const int parent, const int pid, const bool mask) {
+      if (initialize_parents && mask) elem_ids[pid] = parent;
+      if (!mask) elem_ids[pid] = -1;
+      if (initialize_done) ptcl_done[pid] = 0;
+      if (!mask || elem_ids[pid] == -1) ptcl_done[pid] = 1;
+      next_element[pid] = elem_ids[pid];
+      // A new segment may go back through the previous trace's last exit.
+      lastExit[pid] = -1;
     };
-    parallel_for(ptcls, finishUnmoved, "search_finishUnmoved");
-    
+    parallel_for(ptcls, initialize, "search_initialize");
+
     if (requireIntersection) {
       //Setup intersection arrays
       if (inter_points.size() == 0 || inter_faces.size() == 0) {
@@ -548,21 +830,36 @@ namespace pumipic {
       }
    }
 
-    //Ensure all particles are within their starting element
-    check_initial_parents(mesh, ptcls, x_ps_orig, pids, elem_ids, ptcl_done, elmArea, tol, debug);
+    const auto geometry = search_geometry_options(func);
+    // Custom policies retain crossing coordinates even when public output is
+    // disabled. Legacy policies need only boundary coordinates (3D), or none.
+    auto crossing_points = geometry.points == SearchPointOutput::none ? o::Write<o::Real>() :
+        (requireIntersection || geometry.points == SearchPointOutput::boundary ? inter_points :
+         o::Write<o::Real>(dim * psCapacity, 0, "search_crossing_points"));
+
+    // Every motion search follows the physical segment from its starting parent.
+    // Recovery updates the corresponding next-element slot if the starting
+    // parent changes. Interior particles already have it from initialization.
+    check_initial_parents_dim<Dim>(mesh, ptcls, x_ps_orig, x_ps_tgt, pids, elem_ids,
+        ptcl_done, elmArea, tol, debug, search_maps, next_element);
 
     bool found = false;
     int loops = 0;
+    const NativeSearchAdvance<Dim> native_advance{mesh.ask_up(Dim-1,Dim),
+        elem_ids,next_element,inter_faces,lastExit,ptcl_done,geometry,true};
 
     //Iteratively find the next element until parent element is reached for each particle
     while (!found) {
-      //Find intersection face
-      find_exit_face(mesh, ptcls, x_ps_orig, x_ps_tgt, elem_ids, ptcl_done, elmArea, useBcc, lastExit, inter_points, tol);
-      //Check if intersection face is exposed
-      func(mesh, ptcls, elem_ids, inter_faces, lastExit, inter_points, ptcl_done, x_ps_orig, x_ps_tgt);
-      
-      // Move to next element
-      set_new_element(mesh, ptcls, elem_ids, ptcl_done, lastExit);
+      if (geometry.advance != SearchAdvanceMode::callback) {
+        find_exit_face_dim<Dim>(mesh, ptcls, x_ps_orig, x_ps_tgt, elem_ids, ptcl_done,
+            lastExit,crossing_points,tol,geometry,search_maps,native_advance);
+      } else {
+        find_exit_face_dim<Dim>(mesh, ptcls, x_ps_orig, x_ps_tgt, elem_ids, ptcl_done,
+            lastExit,crossing_points,tol,geometry,search_maps);
+        find_next_element(mesh, ptcls, elem_ids, next_element, ptcl_done, lastExit);
+        func(mesh, ptcls, elem_ids, next_element, inter_faces, lastExit, crossing_points,
+            ptcl_done, x_ps_orig, x_ps_tgt);
+      }
 
       //Check if all particles are found
       found = true;
@@ -572,16 +869,8 @@ namespace pumipic {
         found = false;
       ++loops;
 
-      // o::LO nr;
-      // Kokkos::parallel_reduce(ptcl_done.size(), OMEGA_H_LAMBDA(const o::LO ptcl, o::LO& count) {
-      //     count += (ptcl_done[ptcl] == 0);
-      //     if (loops > 10000 && ptcl_done[ptcl] == 0)
-      //       printInfo("  Remains %d in %d\n", ptcl, elem_ids[ptcl]);
-      //   }, nr);
-      // if (loops % 10 == 0)
-      //   printInfo("Loop %d: %d remaining\n", loops, nr);
       //Check iteration count
-      if(looplimit && loops >= looplimit) {
+      if(!found && looplimit && loops >= looplimit) {
         Omega_h::Write<o::LO> numNotFound(1,0);
         auto ptclsNotFound = PS_LAMBDA(const int& e, const int& pid, const int& mask) {
           if( mask > 0 && !ptcl_done[pid] ) {
@@ -594,14 +883,13 @@ namespace pumipic {
                      rank, searchElm, ptcl, ptclOrigin[0], ptclOrigin[1],
                      ptclDest[0], ptclDest[1]);
             }
-            elem_ids[pid] = -1;
             Kokkos::atomic_add(&(numNotFound[0]), 1);
           }
         };
         ps::parallel_for(ptcls, ptclsNotFound, "ptclsNotFound");
         Omega_h::HostWrite<o::LO> numNotFound_h(numNotFound);
         printError( "ERROR:Rank %d: loop limit %d exceeded. %d particles were "
-                "not found. Deleting them...\n", rank, looplimit, numNotFound_h[0]);
+                "not found.\n", rank, looplimit, numNotFound_h[0]);
         break;
       }
 
@@ -614,43 +902,120 @@ namespace pumipic {
     return found;
   }
 
+  template <class ParticleType, typename Origin, typename SegmentInt, typename Func, typename Target>
+  bool trace_particle_through_mesh(o::Mesh& mesh, ParticleStructure<ParticleType>* ptcls,
+                   Origin x_ps_orig, Target x_ps_tgt, SegmentInt pids,
+                   o::Write<o::LO>& elem_ids,
+                   o::Write<o::LO>& next_element,
+                   bool requireIntersection,
+                   o::Write<o::LO>& inter_faces,
+                   o::Write<o::Real>& inter_points,
+                   o::Write<o::LO>& lastExit,
+                   int looplimit,
+                   bool debug,
+                   Func& func,
+                   o::Reals& elmArea,
+                   o::Write<o::LO>& ptcl_done,
+                   std::optional<o::Real> given_tol = std::nullopt,
+                   o::Reals search_maps = {}) {
+    if (mesh.dim() == 2) return trace_particle_through_mesh_dim<2>(mesh, ptcls, x_ps_orig, x_ps_tgt, pids, elem_ids, next_element, requireIntersection, inter_faces, inter_points, lastExit, looplimit, debug, func, elmArea, ptcl_done, given_tol, search_maps);
+    OMEGA_H_CHECK(mesh.dim() == 3);
+    return trace_particle_through_mesh_dim<3>(mesh, ptcls, x_ps_orig, x_ps_tgt, pids, elem_ids, next_element, requireIntersection, inter_faces, inter_points, lastExit, looplimit, debug, func, elmArea, ptcl_done, given_tol, search_maps);
+  }
+
+  // Compatibility policy: closed-element completion precedes boundary removal.
+  // Geometry writes public coordinates only when the segment exits the mesh.
+  template <class ParticleType, typename Origin>
+  struct LegacySurfaceIntersection {
+    o::Write<o::LO> failures;
+    int dimension;
+    LegacySearchKind kind;
+
+    template <typename Target>
+    void operator()(o::Mesh& mesh, ParticleStructure<ParticleType>* particles,
+        o::Write<o::LO>& elements, o::Write<o::LO>& next,
+        o::Write<o::LO>& faces, o::Write<o::LO>& exits,
+        o::Write<o::Real>&, o::Write<o::LO>& done, Origin, Target) const {
+      const auto options = search_geometry_options(*this);
+      if (dimension == 2)
+        apply_search_advance<2>(mesh,particles,elements,next,faces,exits,done,options);
+      else apply_search_advance<3>(mesh,particles,elements,next,faces,exits,done,options);
+    }
+  };
+
+  template <class ParticleType, typename Origin>
+  SearchGeometryOptions search_geometry_options(
+      const LegacySurfaceIntersection<ParticleType, Origin>& policy) {
+    return {true, policy.kind, policy.dimension == 3 ?
+        SearchPointOutput::boundary : SearchPointOutput::none,
+        SearchAdvanceMode::legacy,policy.failures,false};
+  }
+
+  template <class ParticleType, typename Origin, typename Target, typename Ids>
+  bool search_mesh_legacy(o::Mesh& mesh, ParticleStructure<ParticleType>* particles,
+      Origin origin, Target target, Ids ids, o::Write<o::LO>& elements,
+      o::Write<o::Real>& points, o::Write<o::LO>& faces,
+      LegacySearchKind kind, int looplimit, int debug) {
+    if (mesh.dim() == 3) {
+      if (points.size() == 0) points = o::Write<o::Real>(3*particles->capacity(),0);
+      if (faces.size() == 0) faces = o::Write<o::LO>(particles->capacity(),-1);
+      OMEGA_H_CHECK(points.size() == 3*particles->capacity());
+      OMEGA_H_CHECK(faces.size() == particles->capacity());
+    }
+    o::Write<o::LO> failures(1,0);
+    LegacySurfaceIntersection<ParticleType,Origin> policy{failures,mesh.dim(),kind};
+    auto areas = measure_elements_real(&mesh);
+    o::Write<o::LO> next, exits, done;
+    const bool found = trace_particle_through_mesh(mesh,particles,origin,target,ids,
+        elements,next,false,faces,points,exits,looplimit,debug,policy,areas,done);
+    const auto count = o::HostRead<o::LO>(failures)[0];
+    if (count) printError("ERROR: %d particle searches found no exit while the target was outside the element.\n",count);
+    return found && count == 0;
+  }
+
   template <typename ParticleType, typename Segment3d>
   struct RemoveParticleOnGeometricModelExit {
-    RemoveParticleOnGeometricModelExit(o::Mesh &mesh, bool requireIntersection)
-        : requireIntersection_(requireIntersection) {
-      side_is_exposed_ = mark_exposed_sides(&mesh);
+    RemoveParticleOnGeometricModelExit(o::Mesh&, bool requireIntersection)
+        : requireIntersection_(requireIntersection) {}
+
+    friend SearchGeometryOptions search_geometry_options(
+        const RemoveParticleOnGeometricModelExit& policy) {
+      return {false, LegacySearchKind::two_dimensional, policy.requireIntersection_ ?
+          SearchPointOutput::all : SearchPointOutput::none,
+          SearchAdvanceMode::remove_on_exit,{},policy.requireIntersection_};
     }
 
-    void operator()(o::Mesh& mesh, ParticleStructure<ParticleType>* ptcls,
-                    o::Write<o::LO>& elem_ids, o::Write<o::LO>& inter_faces,
-                    o::Write<o::LO>& lastExit, o::Write<o::Real>& inter_points,
-                    o::Write<o::LO>& ptcl_done,
-                    Segment3d x_ps_orig,
-                    Segment3d x_ps_tgt) const {
-      // Check if intersection face is exposed
-      check_model_intersection(mesh, ptcls, x_ps_orig, x_ps_tgt, elem_ids,
-                               ptcl_done, lastExit, side_is_exposed_,
-                               requireIntersection_, inter_faces);
+    template <typename Target>
+    void operator()(o::Mesh& mesh, ParticleStructure<ParticleType>* particles,
+        o::Write<o::LO>& elements, o::Write<o::LO>& next,
+        o::Write<o::LO>& faces, o::Write<o::LO>& exits,
+        o::Write<o::Real>&, o::Write<o::LO>& done, Segment3d, Target) const {
+      const auto options = search_geometry_options(*this);
+      if (mesh.dim() == 2)
+        apply_search_advance<2>(mesh,particles,elements,next,faces,exits,done,options);
+      else apply_search_advance<3>(mesh,particles,elements,next,faces,exits,done,options);
     }
 
     private:
     bool requireIntersection_;
-    o::Bytes side_is_exposed_;
   };
 
-  template <class ParticleType, typename Segment3d, typename SegmentInt>
+  template <class ParticleType, typename Origin, typename SegmentInt, typename Target>
   bool search_mesh(o::Mesh& mesh, ParticleStructure<ParticleType>* ptcls,
-                   Segment3d x_ps_orig, Segment3d x_ps_tgt, SegmentInt pids,
+                   Origin x_ps_orig, Target x_ps_tgt, SegmentInt pids,
                    o::Write<o::LO>& elem_ids,
                    bool requireIntersection,
                    o::Write<o::LO>& inter_faces,
                    o::Write<o::Real>& inter_points,
                    int looplimit,
                    int debug) {
-    RemoveParticleOnGeometricModelExit<ParticleType, Segment3d> native_handler(mesh, requireIntersection);
-
-    return trace_particle_through_mesh(mesh, ptcls, x_ps_orig, x_ps_tgt, pids, elem_ids, requireIntersection,
-                           inter_faces, inter_points, looplimit, debug, native_handler);
+    RemoveParticleOnGeometricModelExit<ParticleType, Origin> native_handler(mesh, requireIntersection);
+    o::Reals elmArea = measure_elements_real(&mesh);
+    o::Write<o::LO> lastExit (ptcls->capacity(), "lastExit");
+    o::Write<o::LO> next_element(0, "next_element");
+    o::Write<o::LO> ptcl_done(0, "ptcl_done");
+    return trace_particle_through_mesh(mesh, ptcls, x_ps_orig, x_ps_tgt, pids, elem_ids, next_element, requireIntersection,
+                           inter_faces, inter_points, lastExit, looplimit, debug, native_handler, elmArea, ptcl_done);
   }
 }
 #endif

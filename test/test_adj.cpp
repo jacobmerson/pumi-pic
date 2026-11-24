@@ -563,18 +563,38 @@ void push_ptcls(PS* ptcls, o::Real distance) {
 
 //Tests the particle is within its parent element and then sets the particle coordinates to the target position
 bool test_parent_elements(o::Mesh mesh, PS* ptcls, o::Write<o::LO> elem_ids, const o::Real tol) {
-  //Use pumipic routine in search to check element
+  // Validate independently: recovery in the tracer must not repair an
+  // incorrect result before the test gets a chance to detect it.
   auto cur = ptcls->get<0>();
   auto tgt = ptcls->get<1>();
-  auto pids = ptcls->get<2>();
-  o::Reals elmArea = measure_elements_real(&mesh);
-  o::Write<o::LO> ptcl_done(ptcls->capacity(), 0, "ptcl_done");
-  auto setDone = PS_LAMBDA(const o::LO, const o::LO ptcl, const bool mask) {
-    ptcl_done[ptcl] = (!mask | (elem_ids[ptcl] == -1));
+  const auto vertices = mesh.ask_elem_verts();
+  const auto coords = mesh.coords();
+  const int dim = mesh.dim();
+  o::Write<o::LO> failures(1, 0);
+  auto check_parent = PS_LAMBDA(const int initial_parent, const int pid, const bool mask) {
+    if (!mask || elem_ids[pid] == -1) return;
+    bool inside;
+    if (dim == 2) {
+      auto verts = o::gather_verts<3>(vertices, elem_ids[pid]);
+      auto bcc = o::barycentric_from_global<2, 2>(p::makeVector2(pid, tgt),
+          o::gather_vectors<3, 2>(coords, verts));
+      inside = p::all_positive(bcc, tol);
+    } else {
+      auto verts = o::gather_verts<4>(vertices, elem_ids[pid]);
+      auto bcc = o::barycentric_from_global<3, 3>(p::makeVector3(pid, tgt),
+          o::gather_vectors<4, 3>(coords, verts));
+      inside = p::all_positive(bcc, tol);
+    }
+    if (!inside) {
+      const auto previous = Kokkos::atomic_fetch_add(&failures[0], 1);
+      if (previous < 4)
+        printf("[ERROR] Destination outside reported parent: particle %d initial_parent %d reported_parent %d "
+               "origin %.17g %.17g %.17g target %.17g %.17g %.17g\n",
+               pid, initial_parent, elem_ids[pid], cur(pid,0), cur(pid,1), cur(pid,2),
+               tgt(pid,0), tgt(pid,1), tgt(pid,2));
+    }
   };
-  p::parallel_for(ptcls, setDone, "setDone");
-
-  o::LO failures = p::check_initial_parents(mesh, ptcls, tgt, pids, elem_ids, ptcl_done, elmArea, true, tol);
+  p::parallel_for(ptcls, check_parent, "validate_search_parent");
 
   //Reset coordinates
   auto resetCoordinates = PS_LAMBDA(const o::LO elm, const o::LO ptcl, bool) {
@@ -583,7 +603,9 @@ bool test_parent_elements(o::Mesh mesh, PS* ptcls, o::Write<o::LO> elem_ids, con
     }
   };
   p::parallel_for(ptcls, resetCoordinates, "resetCoordinates");
-  return failures;
+  const auto invalid = o::HostRead<o::LO>(failures)[0];
+  if (invalid) std::fprintf(stderr, "Independent containment check failed for %d particles\n", invalid);
+  return invalid != 0;
 }
 
 //Checks particles that did not intersect the wall are within the mesh still
@@ -743,7 +765,7 @@ bool test_wall_intersections(o::Mesh mesh, PS* ptcls, o::Write<o::LO> elem_ids, 
   return fail;
 }
 
-bool testBCCSearch(o::Mesh mesh, PS* ptcls, const o::Real tol) {
+bool testParentSearch(o::Mesh mesh, PS* ptcls, const o::Real tol) {
   bool fail = false;
   o::Real distance = get_push_distance(mesh);
   
@@ -780,22 +802,22 @@ bool testBCCSearch(o::Mesh mesh, PS* ptcls, const o::Real tol) {
   return fail;
 }
 
-bool test_internal_BCC_search(o::Mesh mesh, PS* ptcls, const o::Real tol) {
-  fprintf(stderr, "\nBeginning BCC Search test with internal particle positions\n");
+bool test_internal_parent_search(o::Mesh mesh, PS* ptcls, const o::Real tol) {
+  fprintf(stderr, "\nBeginning segment search without intersection output test with internal particle positions\n");
   //Initialize particle information
   init_internal(mesh, ptcls);
 
   //Run test
-  return testBCCSearch(mesh, ptcls, tol);
+  return testParentSearch(mesh, ptcls, tol);
 }
 
-bool test_edge_BCC_search(o::Mesh mesh, PS* ptcls, const o::Real tol) {
-  fprintf(stderr, "\nBeginning BCC Search test with edge particle positions\n");
+bool test_edge_parent_search(o::Mesh mesh, PS* ptcls, const o::Real tol) {
+  fprintf(stderr, "\nBeginning segment search without intersection output test with edge particle positions\n");
   //Initialize particle information
   init_edges(mesh, ptcls);
 
   //Run test
-  return testBCCSearch(mesh, ptcls, tol);
+  return testParentSearch(mesh, ptcls, tol);
 }
 
 void reflect_intersections(PS* ptcls, o::Write<o::LO> xFaces, o::Write<o::Real> xPoints) {
@@ -825,6 +847,41 @@ void delete_intersections(PS* ptcls, o::Write<o::LO> elem_ids, o::Write<o::LO> x
 
 }
 
+struct StopAtBoundary {
+  template <typename Origin, typename Target>
+  void operator()(o::Mesh&, PS* particles, o::Write<o::LO>& parents,
+                  o::Write<o::LO>& next_elements, o::Write<o::LO>& boundary_faces,
+                  o::Write<o::LO>& last_exits, o::Write<o::Real>&,
+                  o::Write<o::LO>& finished, Origin, Target) const {
+    auto advance = PS_LAMBDA(const int, const int pid, const bool mask) {
+      if (!mask || finished[pid]) return;
+      const bool at_destination = last_exits[pid] == -1;
+      const bool at_boundary = !at_destination && next_elements[pid] == -1;
+      if (at_boundary) boundary_faces[pid] = last_exits[pid];
+      if (at_destination || at_boundary)
+        finished[pid] = 1;
+      else
+        parents[pid] = next_elements[pid];
+    };
+    p::parallel_for(particles, advance, "stop_at_boundary");
+  }
+};
+
+// Reflection needs the element adjoining the boundary so the next segment can
+// start there. The default removal handler instead returns parent -1 on exit.
+// Use the general tracer's callback to stop at the boundary without removal.
+bool search_to_boundary(o::Mesh& mesh, PS* particles, o::Write<o::LO>& elements,
+                        o::Write<o::LO>& faces, o::Write<o::Real>& points) {
+  auto origin = particles->get<0>();
+  auto target = particles->get<1>();
+  auto ids = particles->get<2>();
+  o::Write<o::LO> next, exits, done;
+  auto measures = measure_elements_real(&mesh);
+  StopAtBoundary stop;
+  return p::trace_particle_through_mesh(mesh, particles, origin, target, ids,
+      elements, next, true, faces, points, exits, 0, true, stop, measures, done);
+}
+
 bool test_intersection_search(o::Mesh mesh, PS* ptcls, const o::Real tol) {
   bool fail = false;
   o::Real distance = get_push_distance(mesh);
@@ -842,8 +899,7 @@ bool test_intersection_search(o::Mesh mesh, PS* ptcls, const o::Real tol) {
   o::Write<o::LO> elem_ids;
   o::Write<o::LO> xFaces;
   o::Write<o::Real> xPoints;
-  fail |= !p::search_mesh(mesh, ptcls, cur, tgt, pids, elem_ids, 
-                          true, xFaces, xPoints, 0, true);
+  fail |= !search_to_boundary(mesh, ptcls, elem_ids, xFaces, xPoints);
 
   //Test wall intersections
   fprintf(stderr, "  Testing wall intersections\n");
@@ -865,8 +921,7 @@ bool test_intersection_search(o::Mesh mesh, PS* ptcls, const o::Real tol) {
 
   //Search again
   fprintf(stderr, "  Find second new parent elements\n");
-  fail |= !p::search_mesh(mesh, ptcls, cur, tgt, pids, elem_ids, 
-                          true, xFaces, xPoints, 0, true);
+  fail |= !search_to_boundary(mesh, ptcls, elem_ids, xFaces, xPoints);
 
   //Test wall intersections
   fprintf(stderr, "  Testing wall intersections\n");
@@ -909,9 +964,9 @@ int test_search(o::Mesh mesh, p::lid_t np, const o::Real tol) {
 
   //Run tests
   int fails = 0;
-  fails += test_internal_BCC_search(mesh, ptcls, tol);
+  fails += test_internal_parent_search(mesh, ptcls, tol);
   fails += test_internal_intersection_search(mesh, ptcls, tol);
-  fails += test_edge_BCC_search(mesh, ptcls, tol);
+  fails += test_edge_parent_search(mesh, ptcls, tol);
   fails += test_edge_intersection_search(mesh, ptcls, tol);
 
   delete ptcls;

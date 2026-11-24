@@ -1,0 +1,122 @@
+Search design follow-ups — deferred from the Fuad integration review
+Recorded 2026-11-17
+
+These are discussion notes and proposals, not an implemented API or a decision
+that these changes belong in the current integration.
+
+Today's priority
+- Prepare the Fuad-based integration for local review.
+- Match established valid search and surface-handling behavior first. Do not
+  reproduce correctness bugs; keep independent reproducers for exceptions.
+- Only after behavior is verified, compare equivalent search paths and restore
+  performance to at least the existing implementation's level.
+- Keep this broader redesign separate from that work. Never push to GitHub.
+
+Entity-based particle locations
+- Proposed primary location: entity ID and dimension, plus the particle position.
+- Record the lowest-dimensional qualifying entity: vertex, edge, face, interior.
+- Downstream consumers should use entity information directly where possible.
+- Consumers needing an element can use a canonical owning-element lookup based
+  on a fixed minimum or maximum adjacent global-element-ID convention. The
+  choice of min versus max remains open. Cache owners per entity when useful.
+- Canonical ownership differs from the incident cell used to trace an outgoing
+  segment; the tracer must choose a geometrically consistent incident cell.
+- Whether proximity classification projects/snaps the position or retains the
+  computed coordinates is still an explicit policy decision to settle.
+
+Physical tolerances and barycentric geometry
+- Reference: barycentric_tolerances (1).pdf, provided by the user.
+- Precompute tolerances per shared entity, in physical distance units. A
+  vertex/edge/face hierarchy may be useful; its actual values/rules remain open.
+- For a facet: signed plane distance d_i = lambda_i / ||grad(lambda_i)||.
+  A physical tolerance tau_i gives a barycentric band
+  epsilon_i = tau_i * ||grad(lambda_i)||, computed before searching.
+- Separate geometric tolerance from numerical uncertainty in predicates.
+- Cached affine maps/gradients or shared face planes could support containment,
+  distance tests, and segment crossing calculations. Measure their storage and
+  access costs; do not assume extra storage necessarily means extra traffic.
+- Along a straight segment, barycentric coordinates vary linearly; zero
+  crossings are candidate exits. Near-parallel cases and forward progress need
+  explicit handling and independent validation.
+- Face-plane bands generate candidates; they do not alone establish distance
+  to a bounded edge or vertex. Verify actual entity distance where required.
+- Candidate filtering must account for the tolerance hierarchy so wider edge
+  or vertex tolerances cannot be missed by narrower facet tests.
+- Rebuild geometry/tolerance/ownership caches when coordinates, topology,
+  element/entity numbering, or partitioning invalidate them.
+
+Functor API discussion
+- The existing callback is host-callable over whole particle arrays, once per
+  tracing iteration; it normally launches a particle kernel.
+- Desired input ownership: mesh and current element/exit face/event point data
+  read-only; destination and physical particle fields mutable through particles.
+- Next element should be derived and maintained by the tracer, not assigned
+  arbitrarily by a user functor. Current callers must supply a next-element
+  handle to the low-level API, but an empty handle is allocated by the tracer;
+  ParticleTracer already owns that workspace for its users.
+- Proposed names: current_element_ids, exit_face_ids, event_points.
+- Proposed actions: advance, redirect, stop, remove. This may replace the
+  completion array rather than add another array. It remains a proposal.
+- Destination changes invalidate a previously determined neighbor. Retrace from
+  the event position/entity; distinguish redirect from blindly advancing.
+- A completion event must mean verified destination completion. No exit found
+  while outside the current element is a search failure, not completion.
+- Separate transient event points from retained output policies such as last
+  crossing, final position, or boundary hits only. Avoid mandatory output writes
+  when a consumer does not need those values.
+- Full constness, activity/action semantics, and mesh adjacency access through
+  a const interface still need review before implementing a replacement API.
+
+Particle creation / resurrection
+- A separate ParticleEmitter/spawn queue was proposed, then set aside in favor
+  of investigating the existing reserved/dead-slot reuse model first.
+- Creation can claim a reserved slot, initialize its physical fields and birth
+  location, update membership bookkeeping, and initialize tracing state.
+- Distinguish an application-dead or trace-completed allocated particle from
+  a genuinely inactive particle-structure slot. Trace completion alone does
+  not update structure membership, parent association, or particle count.
+- Clear stale element, exit, intersection, and completion state when reusing a
+  slot. The tracer derives the initial search cell from the birth location.
+- Newly activated slots enter a subsequent tracing pass. Parent actions remain
+  independent; a parent may continue while children are activated elsewhere.
+- Establish the actual application's reservation/activation path before adding
+  a new allocation API. Concurrent slot claims and exhaustion need defined
+  behavior. No new emitter API has been implemented.
+
+Data placement and performance experiments for later
+- Inventory per-particle fields currently stored outside particle structures.
+  Search examples: current/next elements, last exit, completion, boundary face,
+  and intersection coordinates.
+- Compare separate arrays with fields stored in particle structures, including
+  CPU/GPU access locality, padding/capacity, sorting/rebuild, and migration cost.
+- Distinguish state that must follow particle reordering from disposable scratch.
+  Keep per-element geometry in mesh-side caches.
+- Entity ID may replace an element/location ID; the dimension tag is the extra
+  per-particle metadata. Do not automatically duplicate the owning-element ID.
+- Expect many real particle stops on facets. Benchmark facet-dominated inputs,
+  mixed edge/vertex populations, and warp mixing to assess divergence.
+- Measure classification, metadata access, canonical-owner lookup, and total
+  tracing-plus-consumer cost separately. Compare fused branches with separate
+  uncommon-case kernels only when measurements justify them.
+- Reuse cached coefficients in place of redundant vertex gathers/construction;
+  avoid loading both representations unnecessarily.
+- Avoid duplicate coordinate arrays and full-capacity clears/writes unless
+  required by the output contract. Pass owning views by const reference in
+  per-particle helpers to avoid CPU reference-count traffic.
+
+Historical contract findings relevant to today's work
+- Fuad's original 2D test expects the last crossing point, not the destination.
+  Our consolidation changed that expectation; it has now been restored locally.
+- Legacy 3D leaves caller-owned boundary output buffers untouched on non-exits.
+- Legacy closed-element completion and the general removal policy differ for
+  endpoints on faces/edges/vertices. Preserve each valid API contract through
+  its surface-handling policy rather than calling every difference a geometry
+  bug or reproducing incorrect results.
+- Both old and general batched searches already reduce completion each iteration;
+  synchronization alone does not establish the cause of a performance regression.
+- The current batch functor API usually launches its own particle kernel. Built-in
+  policies now share a per-particle advancement helper that can run inside the
+  intersection kernel, avoiding separate neighbor/advance array passes. Custom
+  callbacks retain their existing batch execution. Consider an optional device
+  callable per-particle hook for custom policies when revisiting the API; no such
+  public interface has been introduced in this change.
