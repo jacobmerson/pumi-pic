@@ -13,13 +13,35 @@ namespace o=Omega_h;
 enum class Status : int { unresolved=-1, active=0, complete=1, exited=2, yielded=3 };
 enum class Action : int { proceed, terminate, handoff };
 
-// These four fields are the entire appended tracing checkpoint. Application
-// origin/destination and physics fields are not duplicated by the walker.
+// Only the authoritative topological association migrates with the particle.
+// Application position/destination and physics fields are not duplicated.
 template<class Members> struct AppendState;
 template<class... Fields> struct AppendState<MemberTypes<Fields...>> {
-  using type=MemberTypes<Fields...,int,int,double,int>;
+  using type=MemberTypes<Fields...,int,int>;
 };
 template<class UserMembers> using Members=typename AppendState<UserMembers>::type;
+
+// Non-migrating execution workspace, indexed by the backend's native pid.
+// A reset starts a new batch and is required after any rebuild/permutation,
+// including rebuilds that leave capacity unchanged. Commit handoff first.
+template<class Space> struct Workspace {
+  Kokkos::View<double*,Space> parameter;
+  Kokkos::View<int*,Space> status;
+  const void* owner=nullptr;
+  template<class Backend> void reset(Backend& particles) {
+    const auto capacity=particles.capacity();
+    if(parameter.extent(0)!=std::size_t(capacity)){
+      parameter=decltype(parameter)("entity_native/parameter",capacity);
+      status=decltype(status)("entity_native/status",capacity);
+    }
+    owner=&particles;
+    Kokkos::deep_copy(parameter,0.);
+    Kokkos::deep_copy(status,int(Status::complete));
+    const auto statuses=status;
+    auto activate=PS_LAMBDA(int,int pid,bool mask){if(mask)statuses(pid)=int(Status::active);};
+    particles.parallel_for(activate,"entity_native_begin_batch");
+  }
+};
 
 template<int Dim> struct State {
   o::Vector<Dim> origin,destination;
@@ -167,16 +189,19 @@ KOKKOS_FUNCTION void walk(const e::EntityTraceGeometry<Dim>& g,State<Dim>& state
   state.status=Status::yielded;
 }
 
-// Canonical backend loop and native segments. No particle-indexed side arrays.
-template<int Dim,class Backend,class Position,class Target,class Callback>
+// Canonical backend loop: persistent fields use native segments; execution
+// scratch uses contiguous views and never participates in particle copying.
+template<int Dim,class Backend,class Position,class Target,class Space,class Callback>
 void walk_particles(Backend& particles,const e::EntityTraceGeometry<Dim>& geometry,
-    Position origin,Target destination,const Callback& callback,int budget) {
+    Position origin,Target destination,const Workspace<Space>& workspace,
+    const Callback& callback,int budget) {
   PS_ALWAYS_ASSERT(budget>0);
-  constexpr int first=Backend::Types::size-4;
+  PS_ALWAYS_ASSERT(workspace.owner==&particles&&workspace.parameter.extent(0)==std::size_t(particles.capacity()));
+  constexpr int first=Backend::Types::size-2;
   auto ids=particles.template native_member<first>();
   auto dims=particles.template native_member<first+1>();
-  auto parameters=particles.template native_member<first+2>();
-  auto statuses=particles.template native_member<first+3>();
+  const auto parameters=workspace.parameter;
+  const auto statuses=workspace.status;
   auto kernel=PS_LAMBDA(int,int pid,bool mask){
     if(!mask)return;
     State<Dim> state;
@@ -189,6 +214,26 @@ void walk_particles(Backend& particles,const e::EntityTraceGeometry<Dim>& geomet
     parameters(pid)=state.parameter;statuses(pid)=static_cast<int>(state.status);
   };
   particles.parallel_for(kernel,"entity_native_walk");
+}
+
+// Only a real handoff materializes the current physical position. A normal
+// budget yield retains the original straight-flight anchor and parameter.
+// After migration/rebuild, reset workspace and resume from this position.
+template<int Dim,class Backend,class Position,class Target,class Space>
+void commit_handoff(Backend& particles,Position origin,Target destination,
+    const Workspace<Space>& workspace) {
+  PS_ALWAYS_ASSERT(workspace.owner==&particles);
+  const auto parameters=workspace.parameter;
+  const auto statuses=workspace.status;
+  auto commit=PS_LAMBDA(int,int pid,bool mask){
+    if(!mask||statuses(pid)==int(Status::unresolved))return;
+    const double t=parameters(pid);
+    for(int d=0;d<Dim;++d)
+      origin(pid,d)=t==0?origin(pid,d):(t==1?destination(pid,d):
+          origin(pid,d)+t*(destination(pid,d)-origin(pid,d)));
+    parameters(pid)=0;
+  };
+  particles.parallel_for(commit,"entity_native_commit_handoff");
 }
 
 }} // namespace pumipic::entity_native
