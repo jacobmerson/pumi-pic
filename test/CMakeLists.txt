@@ -78,6 +78,19 @@ bob_end_subdir()
 
 # Shared geometric fixtures exercise the public API, including on master.
 make_test(geometry_worker geometry/geometry_worker.cpp)
+option(PUMIPIC_BUILD_ENTITY_NATIVE_EXPERIMENT "Build isolated entity-native traversal checks" OFF)
+if(PUMIPIC_BUILD_ENTITY_NATIVE_EXPERIMENT)
+  make_test(entity_native_particles entity_native_particles.cpp)
+  add_test(NAME entity_native_particles COMMAND entity_native_particles)
+  set_tests_properties(entity_native_particles PROPERTIES
+    ENVIRONMENT "OMP_NUM_THREADS=2;OMP_PROC_BIND=false")
+  if(NOT Kokkos_ENABLE_CUDA AND NOT Kokkos_ENABLE_HIP)
+    make_test(entity_native_geometry entity_native.cpp)
+    add_test(NAME entity_native_geometry COMMAND entity_native_geometry)
+    set_tests_properties(entity_native_geometry PROPERTIES
+      ENVIRONMENT "OMP_NUM_THREADS=2;OMP_PROC_BIND=false")
+  endif()
+endif()
 find_package(Python3 3.9 COMPONENTS Interpreter REQUIRED)
 set(geometry_backends csr scs)
 if(ENABLE_CABANA)

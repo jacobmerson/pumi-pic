@@ -1,0 +1,195 @@
+#ifndef PUMIPIC_ENTITY_NATIVE_HPP
+#define PUMIPIC_ENTITY_NATIVE_HPP
+
+#include "pumipic_search_maps.hpp"
+#include "entity_native/pumipic_entity_trace.hpp"
+#include <particle_structs.hpp>
+
+namespace pumipic { namespace entity_native {
+namespace e=detail::native_geometry;
+template<int Dim> using Geometry=e::EntityTraceGeometry<Dim>;
+namespace o=Omega_h;
+
+enum class Status : int { unresolved=-1, active=0, complete=1, exited=2, yielded=3 };
+enum class Action : int { proceed, terminate, handoff };
+
+// These four fields are the entire appended tracing checkpoint. Application
+// origin/destination and physics fields are not duplicated by the walker.
+template<class Members> struct AppendState;
+template<class... Fields> struct AppendState<MemberTypes<Fields...>> {
+  using type=MemberTypes<Fields...,int,int,double,int>;
+};
+template<class UserMembers> using Members=typename AppendState<UserMembers>::type;
+
+template<int Dim> struct State {
+  o::Vector<Dim> origin,destination;
+  e::Location location;
+  double parameter=0;
+  Status status=Status::active;
+};
+
+template<int Dim> struct Event {
+  o::Vector<Dim> begin,end;
+  e::Location location;
+  int region=-1; // Local event result for element-based scoring, not ownership state.
+  int exit_facet=-1;
+  double length=0;
+  bool destination=false;
+  bool exterior=false;
+};
+
+KOKKOS_INLINE_FUNCTION bool equal(e::Location a,e::Location b) {
+  return a.id==b.id&&a.dim==b.dim;
+}
+
+// Only constraints incident on the known entity participate. This is not a
+// region-localization or stale-parent recovery search.
+template<int Dim>
+KOKKOS_INLINE_FUNCTION int incident_region(const e::EntityTraceGeometry<Dim>& g,
+    e::Location location,const o::Vector<Dim>& point,
+    const o::Vector<Dim>& direction,double point_error) {
+  if(location.id<0||location.dim<0||location.dim>Dim)return -2;
+  if(location.dim==Dim)return location.id;
+  const auto& up=g.entities.incident[location.dim];
+  int selected=-1;
+  for(int a=up.a2ab[location.id];a<up.a2ab[location.id+1];++a){
+    const int cell=up.ab2b[a];bool rejected=false;
+    for(int v=0;v<=Dim;++v){
+      const int face=g.face(cell,v);
+      if(!g.facet_contains(face,location))continue;
+      const int sign=g.inward_sign(cell,v);if(!sign)return -2;
+      const auto offset=g.plane_value(face,point,false);
+      double normal_size=0;
+      for(int d=0;d<Dim;++d)
+        normal_size+=Kokkos::abs(g.planes[e::EntityTraceGeometry<Dim>::plane_stride*face+Dim+d]);
+      const double error=offset.error+normal_size*point_error;
+      const double side=sign*offset.value;
+      if(side < -error){rejected=true;break;}
+      if(side>error)continue;
+      const auto slope=g.plane_value(face,direction,true);
+      if(sign*slope.value < -slope.error){rejected=true;break;}
+      if(Kokkos::abs(slope.value)<=slope.error&&
+          sign*g.plane_sign(face,direction,true)<0){rejected=true;break;}
+    }
+    if(!rejected&&(selected<0||g.entities.global_ids[Dim][cell]<g.entities.global_ids[Dim][selected]))selected=cell;
+  }
+  return selected>=0?selected:(g.on_domain_boundary(location)?-1:-2);
+}
+
+// The callback processes one true segment in event.region. It may change only
+// the destination, and return a stop/handoff request. A changed destination
+// begins a new flight at event.end, retaining the established entity.
+// Actual relocation is an explicit caller operation requiring new placement.
+template<int Dim,class Callback>
+KOKKOS_FUNCTION void walk(const e::EntityTraceGeometry<Dim>& g,State<Dim>& state,
+    int pid,const Callback& callback,int budget) {
+  if(state.status!=Status::active&&state.status!=Status::yielded)return;
+  state.status=Status::active;
+  auto direction=state.destination-state.origin;
+  double scale=1;
+  for(int d=0;d<Dim;++d)scale=Kokkos::max(scale,Kokkos::abs(state.origin[d])+Kokkos::abs(state.destination[d]));
+  double roundoff=128*2.2204460492503131e-16*scale;
+  auto point=state.parameter==0?state.origin:
+      (state.parameter==1?state.destination:state.origin+state.parameter*direction);
+  int carrier=incident_region(g,state.location,point,direction,roundoff);
+  int incoming_face=-1;
+  for(int step=0;step<budget;++step){
+    if(carrier==-2){state.status=Status::unresolved;return;}
+    if(carrier==-1){
+      // Boundary births still receive a zero-length event for BC processing.
+      Event<Dim> event;event.begin=point;event.end=point;
+      event.location=state.location;event.exterior=true;
+      const auto previous=state.destination;
+      const Action action=callback(pid,event,state.destination);
+      bool changed=false;
+      for(int d=0;d<Dim;++d)changed|=state.destination[d]!=previous[d];
+      if(action==Action::terminate){state.status=Status::complete;return;}
+      if(!changed){state.status=Status::exited;return;}
+      state.origin=point;state.parameter=0;direction=state.destination-point;
+      scale=1;
+      for(int d=0;d<Dim;++d)scale=Kokkos::max(scale,Kokkos::abs(point[d])+Kokkos::abs(state.destination[d]));
+      roundoff=128*2.2204460492503131e-16*scale;
+      carrier=incident_region(g,state.location,point,direction,roundoff);incoming_face=-1;
+      if(action==Action::handoff){state.status=Status::yielded;return;}
+      continue;
+    }
+    const auto previous_target=state.destination;
+    Event<Dim> event;event.begin=point;event.region=carrier;
+    double next=1;int exit=-1,near_faces=0;
+    for(int v=0;v<=Dim;++v){
+      const int face=g.face(carrier,v),sign=g.inward_sign(carrier,v);
+      if(!sign){state.status=Status::unresolved;return;}
+      const auto target=g.plane_value(face,state.destination,false);
+      if(Kokkos::abs(target.value)<=g.entities.subtree_plane_bands[face]+target.error)
+        near_faces|=1<<v;
+      if(face==incoming_face||sign*target.value>=-target.error)continue;
+      const auto slope=g.plane_value(face,direction,true);
+      if(!(sign*slope.value < -slope.error)){state.status=Status::unresolved;return;}
+      auto start=g.plane_value(face,state.origin,false);
+      if(Kokkos::abs(start.value)<=start.error)start=g.refined_plane_value(face,state.origin);
+      const double t=-start.value/slope.value;
+      if(!(t>state.parameter&&t<=1)){state.status=Status::unresolved;return;}
+      if(t<next){next=t;exit=face;}
+    }
+    point=next==1?state.destination:state.origin+next*direction;
+    e::Location location{carrier,Dim};
+    if(exit>=0)location=g.entities.template descend<Dim-1>(exit,point);
+    else for(int v=0;v<=Dim;++v)if(near_faces&(1<<v))
+      location=g.entities.prefer(location,g.entities.template descend<Dim-1>(g.face(carrier,v),point,false));
+    if(location.dim<0){state.status=Status::unresolved;return;}
+    event.end=point;event.location=location;event.exit_facet=exit;
+    event.destination=exit<0;
+    event.length=o::norm(event.end-event.begin);
+    state.parameter=next;state.location=location;
+    const int following=exit<0?carrier:(location.dim==Dim-1?g.across_face(location.id,carrier):
+        incident_region(g,location,point,direction,roundoff));
+    event.exterior=following==-1;
+    const Action action=callback(pid,event,state.destination);
+    bool changed=false;
+    for(int d=0;d<Dim;++d)changed|=state.destination[d]!=previous_target[d];
+    if(changed){
+      state.origin=point;state.parameter=0;direction=state.destination-point;
+      scale=1;
+      for(int d=0;d<Dim;++d)scale=Kokkos::max(scale,Kokkos::abs(point[d])+Kokkos::abs(state.destination[d]));
+      roundoff=128*2.2204460492503131e-16*scale;
+      incoming_face=-1;carrier=incident_region(g,location,point,direction,roundoff);
+    }else if(exit>=0){
+      // A confirmed face crossing uses exactly Omega_h's opposite neighbor.
+      // Lower-entity associations select only through their incident stars.
+      carrier=following;
+      incoming_face=exit;
+    }
+    if(action==Action::terminate){state.status=Status::complete;return;}
+    if(!changed&&event.destination){state.status=Status::complete;return;}
+    if(carrier<0){state.status=carrier==-1?Status::exited:Status::unresolved;return;}
+    if(action==Action::handoff){state.status=Status::yielded;return;}
+  }
+  state.status=Status::yielded;
+}
+
+// Canonical backend loop and native segments. No particle-indexed side arrays.
+template<int Dim,class Backend,class Position,class Target,class Callback>
+void walk_particles(Backend& particles,const e::EntityTraceGeometry<Dim>& geometry,
+    Position origin,Target destination,const Callback& callback,int budget) {
+  PS_ALWAYS_ASSERT(budget>0);
+  constexpr int first=Backend::Types::size-4;
+  auto ids=particles.template native_member<first>();
+  auto dims=particles.template native_member<first+1>();
+  auto parameters=particles.template native_member<first+2>();
+  auto statuses=particles.template native_member<first+3>();
+  auto kernel=PS_LAMBDA(int,int pid,bool mask){
+    if(!mask)return;
+    State<Dim> state;
+    for(int d=0;d<Dim;++d){state.origin[d]=origin(pid,d);state.destination[d]=destination(pid,d);}
+    state.location={ids(pid),dims(pid)};state.parameter=parameters(pid);
+    state.status=static_cast<Status>(statuses(pid));
+    walk(geometry,state,pid,callback,budget);
+    for(int d=0;d<Dim;++d){origin(pid,d)=state.origin[d];destination(pid,d)=state.destination[d];}
+    ids(pid)=state.location.id;dims(pid)=state.location.dim;
+    parameters(pid)=state.parameter;statuses(pid)=static_cast<int>(state.status);
+  };
+  particles.parallel_for(kernel,"entity_native_walk");
+}
+
+}} // namespace pumipic::entity_native
+#endif
