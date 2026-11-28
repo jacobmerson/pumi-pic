@@ -92,6 +92,10 @@ struct EntityTraceGeometry {
     return (Dim==2?1:-1)*(flipped?-1:1);
   }
 
+  OMEGA_H_DEVICE double subtree_plane_band(int face) const {
+    return entities.subtree_plane_bands[face];
+  }
+
   struct PlaneValue {double value=0,error=0;};
   OMEGA_H_DEVICE PlaneValue plane_value(int face,const o::Vector<Dim>& point,bool direction) const {
     PlaneValue result;double magnitude=0,coefficient_error=0;

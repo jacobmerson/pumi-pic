@@ -9,10 +9,11 @@ namespace precomputed {
 using I=proof::Interval;
 
 struct Cache {
-  // Face: anchor[3], unit normal[3], two projection gradients[6],
-  // three descendant projection bands. Edge: direction[3], reciprocal |u|^2.
-  static constexpr int face_stride=15;
-  o::Reals face,edge,plane_error,subtree_plane;
+  // Hot face record: anchor[3], unit normal[3], plane error, subtree band.
+  // Cold face record: two projection gradients[6], three child bands.
+  // The 8+9 values replace the former 15+1+1 values without extra storage.
+  static constexpr int plane_stride=8,projection_stride=9;
+  o::Reals planes,projection,edge;
   o::Few<o::Reals,3> admission;
   o::Reals face_inner;
   double coordinate_limit=0,position_error=0;
@@ -100,7 +101,8 @@ inline Cache prepare(o::Mesh& mesh,double coordinate_limit=0,double alpha=1e-8){
   },"entity_precompute_edge_errors");
   if(o::get_min(mesh.comm(),o::Read<int>(edge_valid))!=1){cache.failure_stage=2;return cache;}
 
-  o::Write<double> faces(Cache::face_stride*mesh.nents(2)),plane_error(mesh.nents(2)),
+  o::Write<double> planes(Cache::plane_stride*mesh.nents(2)),
+      projection(Cache::projection_stride*mesh.nents(2)),
       face_errors(mesh.nents(2)),gradient_norms(3*mesh.nents(2));
   o::Write<int> face_valid(mesh.nents(2));
   o::parallel_for(mesh.nents(2),OMEGA_H_LAMBDA(int face){
@@ -117,14 +119,14 @@ inline Cache prepare(o::Mesh& mesh,double coordinate_limit=0,double alpha=1e-8){
     proof::Vector<3> g0;for(int d=0;d<3;++d)g0[d]=-gs[d]-gt[d];
     const double norms[3]={proof::norm(g0).hi,proof::norm(gs).hi,proof::norm(gt).hi};
     const double errors[3]={error0,s.error,t.error};
-    const int base=Cache::face_stride*face;
-    for(int d=0;d<3;++d){faces[base+d]=a[d];faces[base+3+d]=p.coefficient[d];faces[base+6+d]=s.coefficient[d];faces[base+9+d]=t.coefficient[d];}
+    const int hot=Cache::plane_stride*face,cold=Cache::projection_stride*face;
+    for(int d=0;d<3;++d){planes[hot+d]=a[d];planes[hot+3+d]=p.coefficient[d];projection[cold+d]=s.coefficient[d];projection[cold+3+d]=t.coefficient[d];}
     double diameter=0,edge_error=0;
     for(int local=0;local<3;++local){
       int opposite=0;
       while(opposite==o::simplex_down_template(2,1,local,0)||opposite==o::simplex_down_template(2,1,local,1))++opposite;
       gradient_norms[3*face+local]=norms[opposite];
-      faces[base+12+local]=errors[opposite];
+      projection[cold+6+local]=errors[opposite];
       const int edge=face_edges[3*face+local];edge_error=Kokkos::max(edge_error,edge_errors[edge]);
       const auto ea=o::get_vector<3>(coords,edge_vertices[2*edge]),eb=o::get_vector<3>(coords,edge_vertices[2*edge+1]);
       diameter=Kokkos::max(diameter,proof::norm(proof::difference<3>(ea,eb)).hi);
@@ -135,7 +137,7 @@ inline Cache prepare(o::Mesh& mesh,double coordinate_limit=0,double alpha=1e-8){
     const auto branch_error=I(2)*I(diameter)*(I(s.error)+I(t.error)+I(error0));
     const auto error=I(Kokkos::max(p.error,edge_error))+branch_error;
     if(!error.finite()||!Kokkos::isfinite(p.error))return;
-    plane_error[face]=p.error;face_errors[face]=error.hi;face_valid[face]=1;
+    planes[hot+6]=p.error;face_errors[face]=error.hi;face_valid[face]=1;
   },"entity_precompute_face_errors");
   if(o::get_min(mesh.comm(),o::Read<int>(face_valid))!=1){cache.failure_stage=3;return cache;}
   const std::array<double,3> error={{vertex_error,o::get_max(mesh.comm(),o::Reals(edge_errors)),o::get_max(mesh.comm(),o::Reals(face_errors))}};
@@ -155,28 +157,28 @@ inline Cache prepare(o::Mesh& mesh,double coordinate_limit=0,double alpha=1e-8){
     if(o::get_min(mesh.comm(),o::Read<int>(valid))!=1){cache.failure_stage=6;return cache;}
     cache.admission[d]=cutoff;
   }
-  o::Write<double> subtree_plane(mesh.nents(2));const auto subtree=hierarchy.subtree;
+  const auto subtree=hierarchy.subtree;
   o::parallel_for(mesh.nents(2),OMEGA_H_LAMBDA(int face){
-    subtree_plane[face]=(I(subtree[2][face])+I(plane_error[face])).hi;
+    planes[Cache::plane_stride*face+7]=(I(subtree[2][face])+I(planes[Cache::plane_stride*face+6])).hi;
     for(int local=0;local<3;++local){
-      const int slot=Cache::face_stride*face+12+local;
-      faces[slot]=(I(subtree[1][face_edges[3*face+local]])*I(gradient_norms[3*face+local])+I(faces[slot])).hi;
+      const int slot=Cache::projection_stride*face+6+local;
+      projection[slot]=(I(subtree[1][face_edges[3*face+local]])*I(gradient_norms[3*face+local])+I(projection[slot])).hi;
     }
   },"entity_precompute_pruning_bands");
-  cache.face=faces;cache.edge=edges;cache.plane_error=plane_error;cache.subtree_plane=subtree_plane;
+  cache.planes=planes;cache.projection=projection;cache.edge=edges;
   cache.face_inner=hierarchy.inner[2];cache.valid=true;return cache;
 }
 } // namespace precomputed
 
 struct PrecomputedEntities {
-  o::Reals coordinates,face_cache,edge_cache,subtree_plane_bands;
+  o::Reals coordinates,planes,projection,edge_cache;
   o::Few<o::LOs,4> cell_entities,entity_vertices,children;
   o::Few<o::GOs,4> global_ids;
   o::Few<o::Adj,3> incident;
   o::Few<o::Reals,3> admission;
   PrecomputedEntities(o::Mesh& mesh,const precomputed::Cache& cache,o::Reals={})
-      :coordinates(mesh.coords()),face_cache(cache.face),edge_cache(cache.edge),
-       subtree_plane_bands(cache.subtree_plane),admission(cache.admission){
+      :coordinates(mesh.coords()),planes(cache.planes),projection(cache.projection),
+       edge_cache(cache.edge),admission(cache.admission){
     PS_ALWAYS_ASSERT(cache.valid);
     for(int d=0;d<=3;++d){
       global_ids[d]=mesh.globals(d);
@@ -208,7 +210,13 @@ struct PrecomputedEntities {
     return o::norm(x-projection*u);
   }
   OMEGA_H_DEVICE double face_form(int face,int offset,const o::Vector<3>& delta)const {
-    double value=0;for(int d=0;d<3;++d)value+=face_cache[precomputed::Cache::face_stride*face+offset+d]*delta[d];return value;
+    const auto& coefficients=offset==3?planes:projection;
+    const int base=offset==3?precomputed::Cache::plane_stride*face+3:
+        precomputed::Cache::projection_stride*face+offset-6;
+    double value=0;for(int d=0;d<3;++d)value+=coefficients[base+d]*delta[d];return value;
+  }
+  OMEGA_H_DEVICE double subtree_plane_band(int face)const {
+    return planes[precomputed::Cache::plane_stride*face+7];
   }
   OMEGA_H_DEVICE double face_distance(int face,const o::Vector<3>& point)const {
     const auto delta=point-vertex(entity_vertices[2][3*face]);
@@ -225,7 +233,7 @@ struct PrecomputedEntities {
       for(int local=0;local<4;++local){
         const int face=children[3][4*id+local];
         const auto delta=point-vertex(entity_vertices[2][3*face]);
-        if(Kokkos::abs(face_form(face,3,delta))<=subtree_plane_bands[face])best=prefer(best,descend<2>(face,point,false));
+        if(Kokkos::abs(face_form(face,3,delta))<=subtree_plane_band(face))best=prefer(best,descend<2>(face,point,false));
       }
       return best.dim!=-1?best:(known?e::Location{id,3}:e::Location{-1,-2});
     }else if constexpr(EntityDim==2){
@@ -234,7 +242,7 @@ struct PrecomputedEntities {
       for(int local=0;local<3;++local){
         int opposite=0;
         while(opposite==o::simplex_down_template(2,1,local,0)||opposite==o::simplex_down_template(2,1,local,1))++opposite;
-        if(Kokkos::abs(weight[opposite])<=face_cache[precomputed::Cache::face_stride*id+12+local])
+        if(Kokkos::abs(weight[opposite])<=projection[precomputed::Cache::projection_stride*id+6+local])
           best=prefer(best,descend<1>(children[2][3*id+local],point,false));
       }
       if(best.dim!=-1)return best;
@@ -255,11 +263,11 @@ struct PrecomputedEntities {
 
 struct PrecomputedGeometry : e::EntityTraceGeometry<3,PrecomputedEntities> {
   using Base=e::EntityTraceGeometry<3,PrecomputedEntities>;
-  static constexpr int plane_stride=precomputed::Cache::face_stride;
-  o::Reals plane_error,face_inner;
+  static constexpr int plane_stride=precomputed::Cache::plane_stride;
+  o::Reals face_inner;
   double coordinate_limit;
   PrecomputedGeometry(o::Mesh& mesh,const precomputed::Cache& cache)
-      :Base(mesh,cache,{},false),plane_error(cache.plane_error),face_inner(cache.face_inner),coordinate_limit(cache.coordinate_limit){planes=cache.face;}
+      :Base(mesh,cache,{},false),face_inner(cache.face_inner),coordinate_limit(cache.coordinate_limit){planes=cache.planes;}
   OMEGA_H_DEVICE double flight_point_error(const o::Vector<3>& a,const o::Vector<3>& b)const {
     for(int d=0;d<3;++d)if(!(Kokkos::abs(a[d])<=coordinate_limit&&Kokkos::abs(b[d])<=coordinate_limit))return Kokkos::Experimental::infinity_v<double>;
     // Reconstruction error is already included in every cached form bound.
@@ -267,7 +275,10 @@ struct PrecomputedGeometry : e::EntityTraceGeometry<3,PrecomputedEntities> {
   }
   OMEGA_H_DEVICE typename Base::PlaneValue plane_value(int face,const o::Vector<3>& point,bool direction)const {
     double value=0;for(int d=0;d<3;++d)value+=planes[plane_stride*face+3+d]*(direction?point[d]:point[d]-planes[plane_stride*face+d]);
-    return {value,plane_error[face]};
+    return {value,planes[plane_stride*face+6]};
+  }
+  OMEGA_H_DEVICE double subtree_plane_band(int face)const {
+    return planes[plane_stride*face+7];
   }
   OMEGA_H_DEVICE typename Base::PlaneValue refined_plane_value(int face,const o::Vector<3>& point)const{return plane_value(face,point,false);}
   OMEGA_H_DEVICE int plane_sign(int face,const o::Vector<3>& point,bool direction)const {

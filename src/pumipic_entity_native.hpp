@@ -146,7 +146,7 @@ KOKKOS_FUNCTION void walk(const TraceGeometry& g,State<Dim>& state,
       const int face=g.face(carrier,v),sign=g.inward_sign(carrier,v);
       if(!sign){state.status=Status::unresolved;return;}
       const auto target=g.plane_value(face,state.destination,false);
-      if(Kokkos::abs(target.value)<=g.entities.subtree_plane_bands[face]+target.error)
+      if(Kokkos::abs(target.value)<=g.subtree_plane_band(face)+target.error)
         near_faces|=1<<v;
       if(face==incoming_face||sign*target.value>=-target.error)continue;
       const auto slope=g.plane_value(face,direction,true);
