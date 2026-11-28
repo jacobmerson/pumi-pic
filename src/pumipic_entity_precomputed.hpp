@@ -218,8 +218,13 @@ struct PrecomputedEntities {
   OMEGA_H_DEVICE double subtree_plane_band(int face)const {
     return planes[precomputed::Cache::plane_stride*face+7];
   }
+  OMEGA_H_DEVICE o::Vector<3> face_anchor(int face)const {
+    o::Vector<3> anchor;
+    for(int d=0;d<3;++d)anchor[d]=planes[precomputed::Cache::plane_stride*face+d];
+    return anchor;
+  }
   OMEGA_H_DEVICE double face_distance(int face,const o::Vector<3>& point)const {
-    const auto delta=point-vertex(entity_vertices[2][3*face]);
+    const auto delta=point-face_anchor(face);
     const double s=face_form(face,6,delta),t=face_form(face,9,delta);
     if(s>=0&&t>=0&&1-s-t>=0)return Kokkos::abs(face_form(face,3,delta));
     double distance=Kokkos::Experimental::infinity_v<double>;
@@ -232,12 +237,12 @@ struct PrecomputedEntities {
     if constexpr(EntityDim==3){
       for(int local=0;local<4;++local){
         const int face=children[3][4*id+local];
-        const auto delta=point-vertex(entity_vertices[2][3*face]);
+        const auto delta=point-face_anchor(face);
         if(Kokkos::abs(face_form(face,3,delta))<=subtree_plane_band(face))best=prefer(best,descend<2>(face,point,false));
       }
       return best.dim!=-1?best:(known?e::Location{id,3}:e::Location{-1,-2});
     }else if constexpr(EntityDim==2){
-      const auto delta=point-vertex(entity_vertices[2][3*id]);
+      const auto delta=point-face_anchor(id);
       const double s=face_form(id,6,delta),t=face_form(id,9,delta),weight[3]={1-s-t,s,t};
       for(int local=0;local<3;++local){
         int opposite=0;
