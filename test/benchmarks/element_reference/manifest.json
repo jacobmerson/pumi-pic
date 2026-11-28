@@ -1,0 +1,28 @@
+{
+  "purpose": "Frozen optimized element-only general-search control used in previous Wistell comparisons; independent of later entity-compatible public wrapper changes.",
+  "origin": "entity-native-walk/build/native/perf/mfp083/element/src",
+  "modification": "Only adjacency.hpp receives an include-selection marker; other snapshots are byte-identical.",
+  "event_budget": 100000,
+  "files": [
+    {
+      "file": "pumipic_adjacency.hpp",
+      "original_sha256": "415da42a1f5bc31e5e1361c45cf26f417de42c2c4726d5107c6be72c34fd045f",
+      "stored_sha256": "5975b1a0d7d678a8d71370d7d3a844b504baacd41d471c80db867d96edd7f6ac"
+    },
+    {
+      "file": "pumipic_adjacency.tpp",
+      "original_sha256": "77f3b26d90359c53203ede763eb7a9f0485476cddf937ae0b3f9aeb74bc337d9",
+      "stored_sha256": "77f3b26d90359c53203ede763eb7a9f0485476cddf937ae0b3f9aeb74bc337d9"
+    },
+    {
+      "file": "pumipic_search_storage.hpp",
+      "original_sha256": "7cccdf11addb56e6a73fb3072ef485a7ac2a812b237a246af7547ec0ee51ef21",
+      "stored_sha256": "7cccdf11addb56e6a73fb3072ef485a7ac2a812b237a246af7547ec0ee51ef21"
+    },
+    {
+      "file": "pumipic_native_search_storage.hpp",
+      "original_sha256": "7e7945e49b0139e7d98a6ee21d764c9ebbb1f6a4814a205ab29e33cbb5c76249",
+      "stored_sha256": "7e7945e49b0139e7d98a6ee21d764c9ebbb1f6a4814a205ab29e33cbb5c76249"
+    }
+  ]
+}

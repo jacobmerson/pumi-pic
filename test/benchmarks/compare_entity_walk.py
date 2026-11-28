@@ -38,7 +38,8 @@ def main():
     output.mkdir(parents=True, exist_ok=False)
     rows, jobs, metadata = [], [], []
     environment = dict(os.environ, OMP_NUM_THREADS=str(args.threads),
-                       OMP_PROC_BIND="false", PUMIPIC_WALK_START="uniform")
+                       OMP_PROC_BIND="false", PUMIPIC_WALK_START="uniform",
+                       PUMIPIC_WALK_EVENT_BUDGET="100000")
     environment.pop("PUMIPIC_BARY_ENDPOINT", None)
     expected = len(counts) * len(ratios)
     for repeat in range(args.rounds):

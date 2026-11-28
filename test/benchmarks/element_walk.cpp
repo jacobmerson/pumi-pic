@@ -1,6 +1,9 @@
 // Real-mesh, fixed-ray walk sweep. All live particle fields are DS-owned.
 // No physics, no multiprecision, and no independent oracle in timed kernels.
-#include <pumipic_adjacency.hpp>
+#include "element_reference/pumipic_adjacency.hpp"
+#ifndef PUMIPIC_ELEMENT_REFERENCE_SNAPSHOT
+#error "Element benchmark must use the frozen element-only reference"
+#endif
 #include <team_policy.hpp>
 #include <Omega_h_file.hpp>
 #include <algorithm>

@@ -1,0 +1,4 @@
+
+# Historical benchmark snapshots retain their original whitespace and hashes.
+test/benchmarks/element_reference/*.hpp whitespace=-blank-at-eol
+test/benchmarks/element_reference/*.tpp whitespace=-blank-at-eol
