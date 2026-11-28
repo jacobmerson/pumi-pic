@@ -1,4 +1,7 @@
 #include <pumipic_entity_native.hpp>
+#ifdef PUMIPIC_TEST_PRECOMPUTED
+#include <pumipic_entity_precomputed.hpp>
+#endif
 #include <Omega_h_build.hpp>
 #include <team_policy.hpp>
 #include <cstdio>
@@ -56,8 +59,13 @@ template<class Backend> int exercise(o::Mesh& mesh,const char* name){
     ids(pid)=e;dims(pid)=3;
   };
   std::array<double,3> factors{1e-8,1e-8,1e-8};
+#ifdef PUMIPIC_TEST_PRECOMPUTED
+  const auto cache=n::precomputed::prepare(mesh);PS_ALWAYS_ASSERT(cache.valid);
+  n::PrecomputedGeometry geometry(mesh,cache);
+#else
   n::Geometry<3> geometry(mesh,
       p::detail::native_geometry::neighbor_tolerances<3>(mesh,factors));
+#endif
   const Sample<decltype(length),decltype(flights)> sample{length,flights};
   int failed=0;
   for(int budget:{1,64}){

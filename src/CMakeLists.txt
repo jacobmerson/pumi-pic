@@ -8,6 +8,9 @@ set(HEADERS
   pumipic_adjacency.tpp
   pumipic_search_storage.hpp
   pumipic_native_search_storage.hpp
+  pumipic_search_maps.hpp
+  pumipic_entity_native.hpp
+  pumipic_entity_precomputed.hpp
   pumipic_entity_tolerances.hpp
   pumipic_entity_predicates.hpp
   pumipic_entity_location.hpp
@@ -55,6 +58,8 @@ target_link_libraries(pumipic-core
   EnGPar::pcu
   )
 pumipic_export_lib(pumipic-core "${HEADERS}")
+install(DIRECTORY entity_native/ DESTINATION include/entity_native
+  FILES_MATCHING PATTERN "*.hpp")
 
 # this INTERFACE target bundles all the enabled libraries together
 add_library(pumipic INTERFACE)

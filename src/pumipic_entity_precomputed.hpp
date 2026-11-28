@@ -1,0 +1,287 @@
+#ifndef PUMIPIC_ENTITY_PRECOMPUTED_HPP
+#define PUMIPIC_ENTITY_PRECOMPUTED_HPP
+
+#include "pumipic_entity_native.hpp"
+#include "entity_native/pumipic_entity_hierarchy.hpp"
+
+namespace pumipic { namespace entity_native {
+namespace precomputed {
+using I=proof::Interval;
+
+struct Cache {
+  // Face: anchor[3], unit normal[3], two projection gradients[6],
+  // three descendant projection bands. Edge: direction[3], reciprocal |u|^2.
+  static constexpr int face_stride=15;
+  o::Reals face,edge,plane_error,subtree_plane;
+  o::Few<o::Reals,3> admission;
+  o::Reals face_inner;
+  double coordinate_limit=0,position_error=0;
+  o::Few<double,3> distance_error{};
+  int failure_stage=0;
+  bool valid=false;
+};
+
+struct LinearCache {
+  double coefficient[3]{},error=0,magnitude=0;
+};
+OMEGA_H_DEVICE LinearCache bound_linear(const proof::Vector<3>& exact,
+    double delta_limit,double delta_error,I gamma){
+  LinearCache result;I magnitude,cache_error,input_error;
+  for(int d=0;d<3;++d){
+    const double value=exact[d].lo*.5+exact[d].hi*.5;
+    result.coefficient[d]=value;
+    magnitude=magnitude+I(Kokkos::abs(value))*I(delta_limit);
+    cache_error=cache_error+proof::absolute(I(value)-exact[d])*I(delta_limit);
+    input_error=input_error+proof::absolute(exact[d])*I(delta_error);
+  }
+  result.error=(gamma*magnitude+cache_error+input_error+I(0x1p-1070)).hi;
+  result.magnitude=((I(1)+gamma)*magnitude).hi;
+  return result;
+}
+
+// All interval/error propagation occurs here, once per mesh/envelope. The
+// query algorithms below are fixed scalar operation graphs. These bounds
+// establish their distance-admission contract; a complete traversal progress
+// certificate remains separate from this geometry cache.
+inline Cache prepare(o::Mesh& mesh,double coordinate_limit=0,double alpha=1e-8){
+  PS_ALWAYS_ASSERT(mesh.dim()==3);
+  Cache cache;
+  const auto coords=mesh.coords();o::Write<double> absolute(coords.size());
+  o::parallel_for(coords.size(),OMEGA_H_LAMBDA(int i){absolute[i]=Kokkos::abs(coords[i]);});
+  const double mesh_limit=o::get_max(mesh.comm(),o::Reals(absolute));
+  if(coordinate_limit==0)coordinate_limit=4*Kokkos::max(1.,mesh_limit);
+  if(!(coordinate_limit>=mesh_limit&&coordinate_limit>0&&coordinate_limit<=0x1p100)){cache.failure_stage=1;return cache;}
+  cache.coordinate_limit=coordinate_limit;
+  const I u(0x1p-53),gamma8=I(8)*u/(I(1)-I(8)*u),gamma4=I(4)*u/(I(1)-I(4)*u);
+  const double position_error=(I(16)*u*I(coordinate_limit)+I(0x1p-1070)).hi;
+  cache.position_error=position_error;
+  const double delta_limit=(I(2)*I(coordinate_limit)+I(2)*I(position_error)).hi;
+  const double delta_error=(I(position_error)+u*I(delta_limit)/(I(1)-u)+I(0x1p-1070)).hi;
+  proof::Vector<3> delta_magnitudes,delta_errors;
+  for(int d=0;d<3;++d){delta_magnitudes[d]=I(delta_limit);delta_errors[d]=I(delta_error);}
+  const double vertex_error=(proof::norm(delta_errors)+gamma8*proof::norm(delta_magnitudes)).hi;
+
+  const auto edge_vertices=mesh.ask_verts_of(1),face_vertices=mesh.ask_verts_of(2);
+  const auto face_edges=mesh.ask_down(2,1).ab2b;
+  o::Write<double> edges(4*mesh.nents(1)),edge_errors(mesh.nents(1));
+  o::Write<int> edge_valid(mesh.nents(1));
+  o::parallel_for(mesh.nents(1),OMEGA_H_LAMBDA(int edge){
+    edge_valid[edge]=0;
+    const auto a=o::get_vector<3>(coords,edge_vertices[2*edge]),b=o::get_vector<3>(coords,edge_vertices[2*edge+1]);
+    const auto exact=proof::difference<3>(b,a);const auto nominal=b-a;
+    const auto norm2=proof::dot(exact,exact);
+    if(!norm2.finite()||norm2.lo<=0)return;
+    const double inverse=1/o::inner_product(nominal,nominal);
+    if(!Kokkos::isfinite(inverse))return;
+    I dot_magnitude,true_dot_magnitude,dot_error;
+    for(int d=0;d<3;++d){
+      edges[4*edge+d]=nominal[d];
+      const auto coefficient_error=proof::absolute(I(nominal[d])-exact[d]);
+      dot_magnitude=dot_magnitude+I(Kokkos::abs(nominal[d]))*I(delta_limit);
+      true_dot_magnitude=true_dot_magnitude+proof::absolute(exact[d])*I(delta_limit);
+      dot_error=dot_error+coefficient_error*I(delta_limit)+proof::absolute(exact[d])*I(delta_error);
+    }
+    edges[4*edge+3]=inverse;
+    dot_error=dot_error+gamma8*dot_magnitude;
+    const auto inverse_error=proof::absolute(I(inverse)-I(1)/norm2);
+    const auto parameter_error=I(Kokkos::abs(inverse))*dot_error+inverse_error*true_dot_magnitude+
+        gamma4*dot_magnitude*I(Kokkos::abs(inverse));
+    proof::Vector<3> residual_error,residual_magnitude;
+    for(int d=0;d<3;++d){
+      const auto coefficient_error=proof::absolute(I(nominal[d])-exact[d]);
+      residual_magnitude[d]=I(delta_limit)+I(Kokkos::abs(nominal[d]));
+      // clamp is 1-Lipschitz; the residual uses delta-clamp(s)*u.
+      residual_error[d]=I(delta_error)+coefficient_error+proof::absolute(exact[d])*parameter_error+
+          gamma4*residual_magnitude[d]+I(0x1p-1070);
+    }
+    const auto error=proof::norm(residual_error)+gamma8*proof::norm(residual_magnitude);
+    if(!error.finite())return;
+    edge_errors[edge]=error.hi;edge_valid[edge]=1;
+  },"entity_precompute_edge_errors");
+  if(o::get_min(mesh.comm(),o::Read<int>(edge_valid))!=1){cache.failure_stage=2;return cache;}
+
+  o::Write<double> faces(Cache::face_stride*mesh.nents(2)),plane_error(mesh.nents(2)),
+      face_errors(mesh.nents(2)),gradient_norms(3*mesh.nents(2));
+  o::Write<int> face_valid(mesh.nents(2));
+  o::parallel_for(mesh.nents(2),OMEGA_H_LAMBDA(int face){
+    face_valid[face]=0;
+    const auto a=o::get_vector<3>(coords,face_vertices[3*face]),b=o::get_vector<3>(coords,face_vertices[3*face+1]),c=o::get_vector<3>(coords,face_vertices[3*face+2]);
+    const auto first=proof::difference<3>(b,a),second=proof::difference<3>(c,a),normal=proof::cross(first,second);
+    const auto nn=proof::dot(normal,normal),length=proof::norm(normal);
+    if(!nn.finite()||nn.lo<=0||!length.finite()||length.lo<=0)return;
+    proof::Vector<3> unit,gs=proof::cross(second,normal),gt=proof::cross(normal,first);
+    for(int d=0;d<3;++d){unit[d]=normal[d]/length;gs[d]=gs[d]/nn;gt[d]=gt[d]/nn;}
+    const auto p=bound_linear(unit,delta_limit,delta_error,gamma8),s=bound_linear(gs,delta_limit,delta_error,gamma8),
+        t=bound_linear(gt,delta_limit,delta_error,gamma8);
+    const double error0=(I(s.error)+I(t.error)+gamma4*(I(1)+I(s.magnitude)+I(t.magnitude))).hi;
+    proof::Vector<3> g0;for(int d=0;d<3;++d)g0[d]=-gs[d]-gt[d];
+    const double norms[3]={proof::norm(g0).hi,proof::norm(gs).hi,proof::norm(gt).hi};
+    const double errors[3]={error0,s.error,t.error};
+    const int base=Cache::face_stride*face;
+    for(int d=0;d<3;++d){faces[base+d]=a[d];faces[base+3+d]=p.coefficient[d];faces[base+6+d]=s.coefficient[d];faces[base+9+d]=t.coefficient[d];}
+    double diameter=0,edge_error=0;
+    for(int local=0;local<3;++local){
+      int opposite=0;
+      while(opposite==o::simplex_down_template(2,1,local,0)||opposite==o::simplex_down_template(2,1,local,1))++opposite;
+      gradient_norms[3*face+local]=norms[opposite];
+      faces[base+12+local]=errors[opposite];
+      const int edge=face_edges[3*face+local];edge_error=Kokkos::max(edge_error,edge_errors[edge]);
+      const auto ea=o::get_vector<3>(coords,edge_vertices[2*edge]),eb=o::get_vector<3>(coords,edge_vertices[2*edge+1]);
+      diameter=Kokkos::max(diameter,proof::norm(proof::difference<3>(ea,eb)).hi);
+    }
+    // A wrong inside/outside projection branch can only occur within these
+    // barycentric error bands. Moving to the triangle boundary costs at most
+    // twice diameter times the sum of their negative-weight allowances.
+    const auto branch_error=I(2)*I(diameter)*(I(s.error)+I(t.error)+I(error0));
+    const auto error=I(Kokkos::max(p.error,edge_error))+branch_error;
+    if(!error.finite()||!Kokkos::isfinite(p.error))return;
+    plane_error[face]=p.error;face_errors[face]=error.hi;face_valid[face]=1;
+  },"entity_precompute_face_errors");
+  if(o::get_min(mesh.comm(),o::Read<int>(face_valid))!=1){cache.failure_stage=3;return cache;}
+  const std::array<double,3> error={{vertex_error,o::get_max(mesh.comm(),o::Reals(edge_errors)),o::get_max(mesh.comm(),o::Reals(face_errors))}};
+  std::array<double,3> cover_error;
+  for(int d=0;d<3;++d){cache.distance_error[d]=error[d];if(!Kokkos::isfinite(error[d])){cache.failure_stage=4;return cache;}cover_error[d]=(I(2)*I(error[d])).hi;}
+  const auto face_inner=e::neighbor_tolerances<3>(mesh,{{alpha,alpha,alpha}}).values[2];
+  const auto hierarchy=proof::build_hierarchy(mesh,face_inner,cover_error);
+  if(!hierarchy.geometric_valid){cache.failure_stage=5;return cache;}
+  for(int d=0;d<3;++d){
+    const auto inner=hierarchy.inner[d],outer=hierarchy.outer[d];const double bound=error[d];
+    o::Write<double> cutoff(mesh.nents(d));o::Write<int> valid(mesh.nents(d));
+    o::parallel_for(cutoff.size(),OMEGA_H_LAMBDA(int entity){
+      const double threshold=(I(inner[entity])+I(bound)).hi;
+      cutoff[entity]=threshold;
+      valid[entity]=Kokkos::isfinite(threshold)&&(I(threshold)+I(bound)).hi<=outer[entity];
+    },"entity_precompute_admission_bands");
+    if(o::get_min(mesh.comm(),o::Read<int>(valid))!=1){cache.failure_stage=6;return cache;}
+    cache.admission[d]=cutoff;
+  }
+  o::Write<double> subtree_plane(mesh.nents(2));const auto subtree=hierarchy.subtree;
+  o::parallel_for(mesh.nents(2),OMEGA_H_LAMBDA(int face){
+    subtree_plane[face]=(I(subtree[2][face])+I(plane_error[face])).hi;
+    for(int local=0;local<3;++local){
+      const int slot=Cache::face_stride*face+12+local;
+      faces[slot]=(I(subtree[1][face_edges[3*face+local]])*I(gradient_norms[3*face+local])+I(faces[slot])).hi;
+    }
+  },"entity_precompute_pruning_bands");
+  cache.face=faces;cache.edge=edges;cache.plane_error=plane_error;cache.subtree_plane=subtree_plane;
+  cache.face_inner=hierarchy.inner[2];cache.valid=true;return cache;
+}
+} // namespace precomputed
+
+struct PrecomputedEntities {
+  o::Reals coordinates,face_cache,edge_cache,subtree_plane_bands;
+  o::Few<o::LOs,4> cell_entities,entity_vertices,children;
+  o::Few<o::GOs,4> global_ids;
+  o::Few<o::Adj,3> incident;
+  o::Few<o::Reals,3> admission;
+  PrecomputedEntities(o::Mesh& mesh,const precomputed::Cache& cache,o::Reals={})
+      :coordinates(mesh.coords()),face_cache(cache.face),edge_cache(cache.edge),
+       subtree_plane_bands(cache.subtree_plane),admission(cache.admission){
+    PS_ALWAYS_ASSERT(cache.valid);
+    for(int d=0;d<=3;++d){
+      global_ids[d]=mesh.globals(d);
+      if(d<3){cell_entities[d]=mesh.ask_down(3,d).ab2b;incident[d]=mesh.ask_up(d,3);}
+      if(d>0){entity_vertices[d]=mesh.ask_verts_of(d);children[d]=mesh.ask_down(d,d-1).ab2b;}
+    }
+  }
+  OMEGA_H_DEVICE o::Vector<3> vertex(int id)const{return o::get_vector<3>(coordinates,id);}
+  OMEGA_H_DEVICE e::Location prefer(e::Location a,e::Location b)const {
+    if(a.dim==-2||b.dim==-2)return {-1,-2};
+    if(b.dim<0)return a;
+    if(a.dim<0||b.dim<a.dim||(b.dim==a.dim&&global_ids[b.dim][b.id]<global_ids[a.dim][a.id]))return b;
+    return a;
+  }
+  OMEGA_H_DEVICE int owning_element(e::Location location)const {
+    if(location.dim<0)return -1;
+    if(location.dim==3)return location.id;
+    const auto star=incident[location.dim];int owner=-1;
+    for(int a=star.a2ab[location.id];a<star.a2ab[location.id+1];++a){
+      const int cell=star.ab2b[a];
+      if(owner<0||global_ids[3][cell]<global_ids[3][owner])owner=cell;
+    }
+    return owner;
+  }
+  OMEGA_H_DEVICE double edge_distance(int edge,const o::Vector<3>& point)const {
+    const auto x=point-vertex(entity_vertices[1][2*edge]);o::Vector<3> u;
+    for(int d=0;d<3;++d)u[d]=edge_cache[4*edge+d];
+    const double projection=Kokkos::max(0.,Kokkos::min(1.,o::inner_product(u,x)*edge_cache[4*edge+3]));
+    return o::norm(x-projection*u);
+  }
+  OMEGA_H_DEVICE double face_form(int face,int offset,const o::Vector<3>& delta)const {
+    double value=0;for(int d=0;d<3;++d)value+=face_cache[precomputed::Cache::face_stride*face+offset+d]*delta[d];return value;
+  }
+  OMEGA_H_DEVICE double face_distance(int face,const o::Vector<3>& point)const {
+    const auto delta=point-vertex(entity_vertices[2][3*face]);
+    const double s=face_form(face,6,delta),t=face_form(face,9,delta);
+    if(s>=0&&t>=0&&1-s-t>=0)return Kokkos::abs(face_form(face,3,delta));
+    double distance=Kokkos::Experimental::infinity_v<double>;
+    for(int local=0;local<3;++local)distance=Kokkos::min(distance,edge_distance(children[2][3*face+local],point));
+    return distance;
+  }
+  template<int EntityDim>
+  OMEGA_H_DEVICE e::Location descend(int id,const o::Vector<3>& point,bool known=true)const {
+    e::Location best;
+    if constexpr(EntityDim==3){
+      for(int local=0;local<4;++local){
+        const int face=children[3][4*id+local];
+        const auto delta=point-vertex(entity_vertices[2][3*face]);
+        if(Kokkos::abs(face_form(face,3,delta))<=subtree_plane_bands[face])best=prefer(best,descend<2>(face,point,false));
+      }
+      return best.dim!=-1?best:(known?e::Location{id,3}:e::Location{-1,-2});
+    }else if constexpr(EntityDim==2){
+      const auto delta=point-vertex(entity_vertices[2][3*id]);
+      const double s=face_form(id,6,delta),t=face_form(id,9,delta),weight[3]={1-s-t,s,t};
+      for(int local=0;local<3;++local){
+        int opposite=0;
+        while(opposite==o::simplex_down_template(2,1,local,0)||opposite==o::simplex_down_template(2,1,local,1))++opposite;
+        if(Kokkos::abs(weight[opposite])<=face_cache[precomputed::Cache::face_stride*id+12+local])
+          best=prefer(best,descend<1>(children[2][3*id+local],point,false));
+      }
+      if(best.dim!=-1)return best;
+      const double distance=face_distance(id,point);
+      if(distance<=admission[2][id])return {id,2};
+    }else if constexpr(EntityDim==1){
+      for(int v=0;v<2;++v)best=prefer(best,descend<0>(children[1][2*id+v],point,false));
+      if(best.dim!=-1)return best;
+      if(edge_distance(id,point)<=admission[1][id])return {id,1};
+    }else{
+      const auto delta=point-vertex(id);const double cutoff=admission[0][id];
+      bool candidate=true;for(int d=0;d<3;++d)candidate&=Kokkos::abs(delta[d])<=cutoff;
+      if(candidate&&o::norm(delta)<=cutoff)return {id,0};
+    }
+    return known?e::Location{-1,-2}:e::Location{};
+  }
+};
+
+struct PrecomputedGeometry : e::EntityTraceGeometry<3,PrecomputedEntities> {
+  using Base=e::EntityTraceGeometry<3,PrecomputedEntities>;
+  static constexpr int plane_stride=precomputed::Cache::face_stride;
+  o::Reals plane_error,face_inner;
+  double coordinate_limit;
+  PrecomputedGeometry(o::Mesh& mesh,const precomputed::Cache& cache)
+      :Base(mesh,cache,{},false),plane_error(cache.plane_error),face_inner(cache.face_inner),coordinate_limit(cache.coordinate_limit){planes=cache.face;}
+  OMEGA_H_DEVICE double flight_point_error(const o::Vector<3>& a,const o::Vector<3>& b)const {
+    for(int d=0;d<3;++d)if(!(Kokkos::abs(a[d])<=coordinate_limit&&Kokkos::abs(b[d])<=coordinate_limit))return Kokkos::Experimental::infinity_v<double>;
+    // Reconstruction error is already included in every cached form bound.
+    return 0;
+  }
+  OMEGA_H_DEVICE typename Base::PlaneValue plane_value(int face,const o::Vector<3>& point,bool direction)const {
+    double value=0;for(int d=0;d<3;++d)value+=planes[plane_stride*face+3+d]*(direction?point[d]:point[d]-planes[plane_stride*face+d]);
+    return {value,plane_error[face]};
+  }
+  OMEGA_H_DEVICE typename Base::PlaneValue refined_plane_value(int face,const o::Vector<3>& point)const{return plane_value(face,point,false);}
+  OMEGA_H_DEVICE int plane_sign(int face,const o::Vector<3>& point,bool direction)const {
+    bool zero=true;for(int d=0;d<3;++d)zero&=point[d]==0;
+    if(direction&&zero)return 0;
+    const auto value=plane_value(face,point,direction);
+    return value.value>value.error?1:(value.value < -value.error?-1:2);
+  }
+  OMEGA_H_DEVICE bool ambiguous_direction_within_band(int face,const o::Vector<3>& point,const o::Vector<3>& direction,double)const {
+    const auto a=plane_value(face,point,false),b=plane_value(face,direction,true);
+    return (Kokkos::abs(a.value)+a.error+Kokkos::abs(b.value)+b.error)*(1+0x1p-48)<=face_inner[face];
+  }
+  OMEGA_H_DEVICE double piece_length(const o::Vector<3>&,const o::Vector<3>&,const o::Vector<3>& direction,double first,double last)const{return (last-first)*o::norm(direction);}
+};
+
+}} // namespace pumipic::entity_native
+#endif

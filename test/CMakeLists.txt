@@ -80,11 +80,27 @@ bob_end_subdir()
 make_test(geometry_worker geometry/geometry_worker.cpp)
 option(PUMIPIC_BUILD_ENTITY_NATIVE_EXPERIMENT "Build isolated entity-native traversal checks" OFF)
 if(PUMIPIC_BUILD_ENTITY_NATIVE_EXPERIMENT)
+  foreach(check entity_native_bounds entity_native_precomputed_bounds)
+    make_test(${check} ${check}.cpp)
+    add_test(NAME ${check} COMMAND ${check})
+    set_tests_properties(${check} PROPERTIES
+      LABELS "search;entity;geometry" ENVIRONMENT "OMP_NUM_THREADS=2;OMP_PROC_BIND=false")
+  endforeach()
+  make_test(entity_native_precomputed_particles entity_native_particles.cpp)
+  target_compile_definitions(entity_native_precomputed_particles PRIVATE PUMIPIC_TEST_PRECOMPUTED=1)
+  add_test(NAME entity_native_precomputed_particles COMMAND entity_native_precomputed_particles)
+  set_tests_properties(entity_native_precomputed_particles PROPERTIES
+    LABELS "search;entity;storage" ENVIRONMENT "OMP_NUM_THREADS=2;OMP_PROC_BIND=false")
   make_test(entity_native_particles entity_native_particles.cpp)
   add_test(NAME entity_native_particles COMMAND entity_native_particles)
   set_tests_properties(entity_native_particles PROPERTIES
     ENVIRONMENT "OMP_NUM_THREADS=2;OMP_PROC_BIND=false")
   if(NOT Kokkos_ENABLE_CUDA AND NOT Kokkos_ENABLE_HIP)
+    make_test(entity_native_precomputed_geometry entity_native.cpp)
+    target_compile_definitions(entity_native_precomputed_geometry PRIVATE PUMIPIC_TEST_PRECOMPUTED=1)
+    add_test(NAME entity_native_precomputed_geometry COMMAND entity_native_precomputed_geometry)
+    set_tests_properties(entity_native_precomputed_geometry PROPERTIES
+      LABELS "search;entity;geometry" ENVIRONMENT "OMP_NUM_THREADS=2;OMP_PROC_BIND=false")
     make_test(entity_native_geometry entity_native.cpp)
     add_test(NAME entity_native_geometry COMMAND entity_native_geometry)
     set_tests_properties(entity_native_geometry PROPERTIES

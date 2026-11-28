@@ -1,4 +1,7 @@
 #include <pumipic_entity_native.hpp>
+#ifdef PUMIPIC_TEST_PRECOMPUTED
+#include <pumipic_entity_precomputed.hpp>
+#endif
 #include <Omega_h_build.hpp>
 #include <algorithm>
 #include <cmath>
@@ -56,8 +59,16 @@ template<int Dim> int exercise(o::Library& lib,double width=1){
     mesh.set_coords(o::Write<double>(moved));
   }
   std::array<double,Dim> factors;factors.fill(1e-8);
+#ifdef PUMIPIC_TEST_PRECOMPUTED
+  static_assert(Dim==3,"precomputed geometry currently implements tetrahedra");
+  // This fixture's endpoints lie within [-1.25,1.25].
+  const auto cache=n::precomputed::prepare(mesh,1.25);
+  PS_ALWAYS_ASSERT(cache.valid);
+  n::PrecomputedGeometry geometry(mesh,cache);
+#else
   n::Geometry<Dim> geometry(mesh,
       p::detail::native_geometry::neighbor_tolerances<Dim>(mesh,factors));
+#endif
   const o::HostRead<double> xyz(mesh.coords());const o::HostRead<int> cells(mesh.ask_elem_verts());
   int failures=0,queries=0;
   for(int entity_dim=0;entity_dim<=Dim;++entity_dim){
@@ -139,4 +150,10 @@ template<int Dim> int exercise(o::Library& lib,double width=1){
 }
 
 int main(int argc,char** argv){o::Library lib(&argc,&argv);return
+#ifdef PUMIPIC_TEST_PRECOMPUTED
+    // The original extreme-thin fixture remains in the legacy test below;
+    // it lies outside this conservative cache's admitted shape/envelope.
+    exercise<3>(lib)+exercise<3>(lib,.1)+exercise<3>(lib,.03)?1:0;}
+#else
     exercise<2>(lib)+exercise<3>(lib)+exercise<2>(lib,.001)+exercise<3>(lib,.001)?1:0;}
+#endif

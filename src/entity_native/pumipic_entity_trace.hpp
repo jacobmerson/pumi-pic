@@ -7,9 +7,9 @@
 
 namespace pumipic { namespace detail { namespace native_geometry {
 
-template<int Dim>
+template<int Dim,class Entities=EntityGeometry<Dim>>
 struct EntityTraceGeometry {
-  EntityGeometry<Dim> entities;
+  Entities entities;
   o::LOs facet_degrees;
   o::Read<o::I8> facet_alignment; // Borrowed Omega_h adjacency codes.
   o::Reals planes;
@@ -21,10 +21,32 @@ struct EntityTraceGeometry {
     initialize_planes(mesh);
   }
 
-  EntityTraceGeometry(o::Mesh& mesh,const EntityTolerances<Dim>& cached,o::Reals maps={}):entities(mesh,cached,maps){
+  template<class ToleranceCache>
+  EntityTraceGeometry(o::Mesh& mesh,const ToleranceCache& cached,o::Reals maps={},bool prepare_planes=true):entities(mesh,cached,maps){
     facet_degrees=mesh.ask_up(Dim-1,Dim).a2ab;
     facet_alignment=mesh.ask_down(Dim,Dim-1).codes;
-    initialize_planes(mesh);
+    if(prepare_planes)initialize_planes(mesh);
+  }
+
+  template<int EntityDim>
+  OMEGA_H_DEVICE Location classify(int id,bool known,const o::Vector<Dim>& origin,
+      const o::Vector<Dim>& destination,double parameter,const o::Vector<Dim>& point)const {
+    (void)origin;(void)destination;(void)parameter;
+    return entities.template descend<EntityDim>(id,point,known);
+  }
+  OMEGA_H_DEVICE bool ambiguous_direction_within_band(int face,
+      const o::Vector<Dim>& point,const o::Vector<Dim>& direction,double error)const {
+    (void)face;(void)point;(void)direction;(void)error;return false;
+  }
+  OMEGA_H_DEVICE double flight_point_error(const o::Vector<Dim>& origin,
+      const o::Vector<Dim>& destination)const {
+    double scale=1;
+    for(int d=0;d<Dim;++d)scale=Kokkos::max(scale,Kokkos::abs(origin[d])+Kokkos::abs(destination[d]));
+    return 128*2.2204460492503131e-16*scale;
+  }
+  OMEGA_H_DEVICE double piece_length(const o::Vector<Dim>& begin,
+      const o::Vector<Dim>& end,const o::Vector<Dim>& direction,double first,double last)const {
+    (void)direction;(void)first;(void)last;return o::norm(end-begin);
   }
 
   // Shared face planes give scaled barycentric coordinates. Their scale

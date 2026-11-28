@@ -66,8 +66,8 @@ KOKKOS_INLINE_FUNCTION bool equal(e::Location a,e::Location b) {
 
 // Only constraints incident on the known entity participate. This is not a
 // region-localization or stale-parent recovery search.
-template<int Dim>
-KOKKOS_INLINE_FUNCTION int incident_region(const e::EntityTraceGeometry<Dim>& g,
+template<int Dim,class TraceGeometry>
+KOKKOS_INLINE_FUNCTION int incident_region(const TraceGeometry& g,
     e::Location location,const o::Vector<Dim>& point,
     const o::Vector<Dim>& direction,double point_error) {
   if(location.id<0||location.dim<0||location.dim>Dim)return -2;
@@ -83,15 +83,21 @@ KOKKOS_INLINE_FUNCTION int incident_region(const e::EntityTraceGeometry<Dim>& g,
       const auto offset=g.plane_value(face,point,false);
       double normal_size=0;
       for(int d=0;d<Dim;++d)
-        normal_size+=Kokkos::abs(g.planes[e::EntityTraceGeometry<Dim>::plane_stride*face+Dim+d]);
+        normal_size+=Kokkos::abs(g.planes[TraceGeometry::plane_stride*face+Dim+d]);
       const double error=offset.error+normal_size*point_error;
       const double side=sign*offset.value;
       if(side < -error){rejected=true;break;}
       if(side>error)continue;
       const auto slope=g.plane_value(face,direction,true);
       if(sign*slope.value < -slope.error){rejected=true;break;}
-      if(Kokkos::abs(slope.value)<=slope.error&&
-          sign*g.plane_sign(face,direction,true)<0){rejected=true;break;}
+      if(Kokkos::abs(slope.value)<=slope.error){
+        const int slope_sign=g.plane_sign(face,direction,true);
+        if(slope_sign==2){
+          if(g.ambiguous_direction_within_band(face,point,direction,point_error))continue;
+          return -2;
+        }
+        if(sign*slope_sign<0){rejected=true;break;}
+      }
     }
     if(!rejected&&(selected<0||g.entities.global_ids[Dim][cell]<g.entities.global_ids[Dim][selected]))selected=cell;
   }
@@ -102,18 +108,17 @@ KOKKOS_INLINE_FUNCTION int incident_region(const e::EntityTraceGeometry<Dim>& g,
 // the destination, and return a stop/handoff request. A changed destination
 // begins a new flight at event.end, retaining the established entity.
 // Actual relocation is an explicit caller operation requiring new placement.
-template<int Dim,class Callback>
-KOKKOS_FUNCTION void walk(const e::EntityTraceGeometry<Dim>& g,State<Dim>& state,
+template<int Dim,class Callback,class TraceGeometry>
+KOKKOS_FUNCTION void walk(const TraceGeometry& g,State<Dim>& state,
     int pid,const Callback& callback,int budget) {
   if(state.status!=Status::active&&state.status!=Status::yielded)return;
   state.status=Status::active;
   auto direction=state.destination-state.origin;
-  double scale=1;
-  for(int d=0;d<Dim;++d)scale=Kokkos::max(scale,Kokkos::abs(state.origin[d])+Kokkos::abs(state.destination[d]));
-  double roundoff=128*2.2204460492503131e-16*scale;
+  double roundoff=g.flight_point_error(state.origin,state.destination);
+  if(!Kokkos::isfinite(roundoff)){state.status=Status::unresolved;return;}
   auto point=state.parameter==0?state.origin:
       (state.parameter==1?state.destination:state.origin+state.parameter*direction);
-  int carrier=incident_region(g,state.location,point,direction,roundoff);
+  int carrier=incident_region<Dim>(g,state.location,point,direction,roundoff);
   int incoming_face=-1;
   for(int step=0;step<budget;++step){
     if(carrier==-2){state.status=Status::unresolved;return;}
@@ -128,10 +133,9 @@ KOKKOS_FUNCTION void walk(const e::EntityTraceGeometry<Dim>& g,State<Dim>& state
       if(action==Action::terminate){state.status=Status::complete;return;}
       if(!changed){state.status=Status::exited;return;}
       state.origin=point;state.parameter=0;direction=state.destination-point;
-      scale=1;
-      for(int d=0;d<Dim;++d)scale=Kokkos::max(scale,Kokkos::abs(point[d])+Kokkos::abs(state.destination[d]));
-      roundoff=128*2.2204460492503131e-16*scale;
-      carrier=incident_region(g,state.location,point,direction,roundoff);incoming_face=-1;
+      roundoff=g.flight_point_error(point,state.destination);
+      if(!Kokkos::isfinite(roundoff)){state.status=Status::unresolved;return;}
+      carrier=incident_region<Dim>(g,state.location,point,direction,roundoff);incoming_face=-1;
       if(action==Action::handoff){state.status=Status::yielded;return;}
       continue;
     }
@@ -155,26 +159,25 @@ KOKKOS_FUNCTION void walk(const e::EntityTraceGeometry<Dim>& g,State<Dim>& state
     }
     point=next==1?state.destination:state.origin+next*direction;
     e::Location location{carrier,Dim};
-    if(exit>=0)location=g.entities.template descend<Dim-1>(exit,point);
+    if(exit>=0)location=g.template classify<Dim-1>(exit,true,state.origin,state.destination,next,point);
     else for(int v=0;v<=Dim;++v)if(near_faces&(1<<v))
-      location=g.entities.prefer(location,g.entities.template descend<Dim-1>(g.face(carrier,v),point,false));
+      location=g.entities.prefer(location,g.template classify<Dim-1>(g.face(carrier,v),false,state.origin,state.destination,next,point));
     if(location.dim<0){state.status=Status::unresolved;return;}
     event.end=point;event.location=location;event.exit_facet=exit;
     event.destination=exit<0;
-    event.length=o::norm(event.end-event.begin);
+    event.length=g.piece_length(event.begin,event.end,direction,state.parameter,next);
     state.parameter=next;state.location=location;
     const int following=exit<0?carrier:(location.dim==Dim-1?g.across_face(location.id,carrier):
-        incident_region(g,location,point,direction,roundoff));
+        incident_region<Dim>(g,location,point,direction,roundoff));
     event.exterior=following==-1;
     const Action action=callback(pid,event,state.destination);
     bool changed=false;
     for(int d=0;d<Dim;++d)changed|=state.destination[d]!=previous_target[d];
     if(changed){
       state.origin=point;state.parameter=0;direction=state.destination-point;
-      scale=1;
-      for(int d=0;d<Dim;++d)scale=Kokkos::max(scale,Kokkos::abs(point[d])+Kokkos::abs(state.destination[d]));
-      roundoff=128*2.2204460492503131e-16*scale;
-      incoming_face=-1;carrier=incident_region(g,location,point,direction,roundoff);
+      roundoff=g.flight_point_error(point,state.destination);
+      if(!Kokkos::isfinite(roundoff)){state.status=Status::unresolved;return;}
+      incoming_face=-1;carrier=incident_region<Dim>(g,location,point,direction,roundoff);
     }else if(exit>=0){
       // A confirmed face crossing uses exactly Omega_h's opposite neighbor.
       // Lower-entity associations select only through their incident stars.
@@ -191,8 +194,8 @@ KOKKOS_FUNCTION void walk(const e::EntityTraceGeometry<Dim>& g,State<Dim>& state
 
 // Canonical backend loop: persistent fields use native segments; execution
 // scratch uses contiguous views and never participates in particle copying.
-template<int Dim,class Backend,class Position,class Target,class Space,class Callback>
-void walk_particles(Backend& particles,const e::EntityTraceGeometry<Dim>& geometry,
+template<int Dim,class Backend,class Position,class Target,class Space,class Callback,class TraceGeometry>
+void walk_particles(Backend& particles,const TraceGeometry& geometry,
     Position origin,Target destination,const Workspace<Space>& workspace,
     const Callback& callback,int budget) {
   PS_ALWAYS_ASSERT(budget>0);
