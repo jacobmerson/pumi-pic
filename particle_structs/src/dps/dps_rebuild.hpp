@@ -26,7 +26,6 @@ namespace pumipic {
 
     const auto num_new_ptcls = new_particle_elements.size();
     const auto soa_len = AoSoA_t::vector_length;
-    kkLidView elmDegree_d("elmDegree", num_elems);
     auto active = Cabana::slice<DPS_DT::size-1>(*aosoa_);
     auto parentElms_cpy = parentElms_;
 
