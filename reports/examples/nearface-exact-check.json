@@ -1,0 +1,53 @@
+{
+  "geometry": "Stored binary64 endpoints strictly inside the same true unit-cube tetrahedron; exact rational determinant oracle",
+  "records": [
+    {
+      "face": 2,
+      "true_cell": 1,
+      "origin_min_barycentric": "425/9007199254740992",
+      "destination_min_barycentric": "849/9007199254740992",
+      "origin_min_float": 4.718447854656915e-14,
+      "destination_min_float": 9.425793479067579e-14
+    },
+    {
+      "face": 5,
+      "true_cell": 2,
+      "origin_min_barycentric": "239/4503599627370496",
+      "destination_min_barycentric": "479/4503599627370496",
+      "origin_min_float": 5.306866057708248e-14,
+      "destination_min_float": 1.0635936575909e-13
+    },
+    {
+      "face": 10,
+      "true_cell": 5,
+      "origin_min_barycentric": "221/4503599627370496",
+      "destination_min_barycentric": "221/2251799813685248",
+      "origin_min_float": 4.907185768843192e-14,
+      "destination_min_float": 9.814371537686384e-14
+    },
+    {
+      "face": 11,
+      "true_cell": 3,
+      "origin_min_barycentric": "31/562949953421312",
+      "destination_min_barycentric": "991/9007199254740992",
+      "origin_min_float": 5.5067062021407764e-14,
+      "destination_min_float": 1.1002310174035301e-13
+    },
+    {
+      "face": 12,
+      "true_cell": 4,
+      "origin_min_barycentric": "53/1125899906842624",
+      "destination_min_barycentric": "425/4503599627370496",
+      "origin_min_float": 4.707345624410664e-14,
+      "destination_min_float": 9.43689570931383e-14
+    },
+    {
+      "face": 15,
+      "true_cell": 5,
+      "origin_min_barycentric": "425/9007199254740992",
+      "destination_min_barycentric": "849/9007199254740992",
+      "origin_min_float": 4.718447854656915e-14,
+      "destination_min_float": 9.425793479067579e-14
+    }
+  ]
+}

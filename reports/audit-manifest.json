@@ -1,0 +1,45 @@
+{
+  "core_commit": "e9dec8d72f139775d683904730ded3f4edab0405",
+  "pumitally_fused_commit": "8692c57",
+  "production_code_changed": false,
+  "status": "Local admission and geometric cover proofs; conditional transverse-flight theorem. Unconditional current-walk completion disproved by reproduced cases.",
+  "findings": [
+    {
+      "case": "translated boundary tangency",
+      "issue": "Missing inner numerical floor relative to plane-error budget",
+      "reproduction": "examples/tangency-audit.cpp"
+    },
+    {
+      "case": "unit-coordinate interior-face flight",
+      "issue": "Tolerance-valid incident-star carrier conflicts with roundoff-only continuation guard",
+      "reproduction": "examples/nearface-audit.cpp",
+      "oracle": "examples/verify_nearface.py; exact rational determinants confirm strict interior endpoints"
+    }
+  ],
+  "checks": {
+    "pdf": "Compiled twice, no overfull boxes or unresolved references; figures visually inspected",
+    "strict_reproductions": [
+      {
+        "program": "report-tangency",
+        "strict_exit": 1,
+        "result": "Current noncompletion detected as expected; production code unchanged"
+      },
+      {
+        "program": "report-nearface",
+        "strict_exit": 1,
+        "result": "Current noncompletion detected as expected; production code unchanged"
+      }
+    ],
+    "numerical": "verify_report.py passed",
+    "source_validity": "verify_nearface.py passed"
+  },
+  "sha256": {
+    "reports/entity-adjacency-hierarchy-bounds.tex": "9b419ef675b58149c2037ef1d655c4eb1c31c86262a84d66602a3c6dc96c6106",
+    "reports/entity-adjacency-hierarchy-bounds.pdf": "d1aa82da3074daef9a8793c4e8c958e90ff04b5d59f8a5dd09afcd214bab41cd",
+    "reports/reference/entity-adjacency-hierarchy-bounds-2026-11-23.tex": "f579cf85a76e6c1ff7ad3a9b9644394f990774ffe339a7fd36d2e52f9ed5eb32",
+    "reports/examples/tangency-audit.cpp": "28b20c27b5268f0d685a741b6b118cf9d9c841b6e2fe257c8460a72aaf801c7a",
+    "reports/examples/nearface-audit.cpp": "dcff8d9f90ca7c5c7766e62500e4fc5a4ed60769923cfbbb301dc00c2e295c5d",
+    "reports/examples/nearface-results.log": "cee95d4e61bbed7ce3422518b7b2d05cdcc1aa309e515d100e893dd045b4dc42",
+    "reports/examples/tangency-results.log": "8a97f3cfb7c92d150289b0dec8624ee712f7ff0323b99492cd7ad5ccd365e9eb"
+  }
+}

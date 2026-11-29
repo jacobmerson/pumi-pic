@@ -1,0 +1,12 @@
+TANGENCY shift=0 alpha=1e-08 cache=1 face_inner=7.0710678118654751e-09 plane_error=3.1086244689504503e-14 gate_ratio=1.7585035537258349e-05 status=1 parameter=1
+TANGENCY shift=0 alpha=0.0001 cache=1 face_inner=7.0710678118654754e-05 plane_error=3.1086244689504503e-14 gate_ratio=1.7585035537258349e-09 status=1 parameter=1
+TANGENCY shift=1000 alpha=1e-08 cache=1 face_inner=7.0710678118654751e-09 plane_error=3.1117330934194004e-11 gate_ratio=0.017602620572795605 status=1 parameter=1
+TANGENCY shift=1000 alpha=0.0001 cache=1 face_inner=7.0710678118654754e-05 plane_error=3.1117330934194004e-11 gate_ratio=1.7602620572795605e-06 status=1 parameter=1
+TANGENCY shift=100000 alpha=1e-08 cache=1 face_inner=7.0710678118654751e-09 plane_error=3.1086555551951386e-09 gate_ratio=1.7585211387613715 status=1 parameter=1
+TANGENCY shift=100000 alpha=0.0001 cache=1 face_inner=7.0710678118654754e-05 plane_error=3.1086555551951386e-09 gate_ratio=0.00017585211387613714 status=1 parameter=1
+TANGENCY shift=1000000 alpha=1e-08 cache=1 face_inner=7.0710678118654751e-09 plane_error=3.1086275775749192e-08 gate_ratio=17.585053122293886 status=-1 parameter=0
+TANGENCY shift=1000000 alpha=0.0001 cache=1 face_inner=7.0710678118654754e-05 plane_error=3.1086275775749192e-08 gate_ratio=0.0017585053122293884 status=1 parameter=1
+TANGENCY shift=10000000 alpha=1e-08 cache=1 face_inner=7.0710678118654751e-09 plane_error=3.1086247798128974e-07 gate_ratio=175.85037295761904 status=-1 parameter=0
+TANGENCY shift=10000000 alpha=0.0001 cache=1 face_inner=7.0710678118654754e-05 plane_error=3.1086247798128974e-07 gate_ratio=0.017585037295761902 status=1 parameter=1
+TANGENCY shift=100000000 alpha=1e-08 cache=1 face_inner=7.0710678118654751e-09 plane_error=3.108624500036694e-06 gate_ratio=1758.5035713108698 status=-1 parameter=0
+TANGENCY shift=100000000 alpha=0.0001 cache=1 face_inner=7.0710678118654754e-05 plane_error=3.108624500036694e-06 gate_ratio=0.17585035713108699 status=1 parameter=1

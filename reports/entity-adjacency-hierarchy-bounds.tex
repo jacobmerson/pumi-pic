@@ -1,0 +1,788 @@
+% Compile twice: pdflatex -no-shell-escape -interaction=nonstopmode -halt-on-error.
+\newcommand{\DoNotLoadEpstopdf}{}
+\documentclass[11pt]{article}
+\usepackage[margin=.85in]{geometry}
+\usepackage{amsmath,amssymb,booktabs,longtable,array,tikz,listings,xcolor,hyperref}
+\usetikzlibrary{calc,arrows.meta,positioning}
+\hypersetup{colorlinks=true,linkcolor=blue!60!black,urlcolor=blue!60!black}
+\setlength{\parindent}{0pt}\setlength{\parskip}{.45em}\setlength{\emergencystretch}{3em}
+\newcommand{\R}{\mathbb R}\newcommand{\dist}{\operatorname{dist}}
+\newcommand{\fl}{\operatorname{fl}}\newcommand{\Star}{\operatorname{Star}}
+\newcommand{\norm}[1]{\left\lVert#1\right\rVert}
+\newcommand{\code}[1]{{\small\nolinkurl{#1}}}
+\newtheorem{lemma}{Lemma}\newtheorem{theorem}{Theorem}\newtheorem{proposition}{Proposition}
+\newenvironment{proof}{\par\textit{Proof.} }{\hfill$\square$\par}
+\definecolor{walkblue}{RGB}{25,90,165}\definecolor{edgeorange}{RGB}{208,112,20}
+\definecolor{vertexred}{RGB}{175,40,55}
+\tikzset{mesh/.style={thick,black!70},ray/.style={very thick,walkblue,-{Stealth}},
+ pt/.style={circle,fill=walkblue,inner sep=1.5pt},lab/.style={font=\small,align=center}}
+% Finite edge capsule: radius is in the current picture's coordinate units (cm).
+\newcommand{\EntityBand}[3]{\pgfmathsetlengthmacro{\BandWidth}{2*(#3)*1cm}%
+ \draw[edgeorange!30,line width=\BandWidth,line cap=round] (#1)--(#2);}
+\newcommand{\EntityBall}[2]{\fill[vertexred!14] (#1) circle[radius=#2];%
+ \draw[vertexred!65,dashed] (#1) circle[radius=#2];}
+\pgfkeys{/et/.is family,/et,ab/.initial=.045,bc/.initial=.045,ca/.initial=.045,
+ va/.initial=.13,vb/.initial=.13,vc/.initial=.13}
+% Reusable triangle(prefix, explicit coordinates) with per-edge and per-vertex radii.
+\newcommand{\EntityTriangle}[5][]{\pgfqkeys{/et}{ab=.045,bc=.045,ca=.045,va=.13,vb=.13,vc=.13,#1}%
+ \coordinate (#2a) at #3;\coordinate (#2b) at #4;\coordinate (#2c) at #5;
+ \fill[walkblue!4] (#2a)--(#2b)--(#2c)--cycle;
+ \EntityBand{#2a}{#2b}{\pgfkeysvalueof{/et/ab}}
+ \EntityBand{#2b}{#2c}{\pgfkeysvalueof{/et/bc}}
+ \EntityBand{#2c}{#2a}{\pgfkeysvalueof{/et/ca}}
+ \EntityBall{#2a}{\pgfkeysvalueof{/et/va}}\EntityBall{#2b}{\pgfkeysvalueof{/et/vb}}\EntityBall{#2c}{\pgfkeysvalueof{/et/vc}}
+ \draw[mesh] (#2a)--(#2b)--(#2c)--cycle;}
+\lstset{basicstyle=\ttfamily\footnotesize,columns=fullflexible,keepspaces=true,
+ breaklines=true,frame=single,showstringspaces=false,numbers=left,numberstyle=\tiny}
+\title{Entity-adjacency walking in floating point\\
+\large Final implementation, geometric certificates, and remaining traversal obligations}
+\author{PumiPIC / PumiTally implementation audit}\date{29 November 2026}
+\begin{document}\maketitle
+\begin{abstract}
+We align the numerical methodology and pseudocode with the measured FP64
+entity walker: PumiPIC core commit \code{e9dec8d}, PumiTally fused adapter
+\code{8692c57}. Shared entity tolerances, complete adjacency, and shape-dependent
+ambient covers give provable finite-precision classification guarantees.
+They do not by themselves prove that every accepted mesh/flight completes in
+the current scalar traversal. We exhibit a translated regular-cube tangency
+where cache preparation succeeds but the walk returns \code{unresolved}, and
+derive a sufficient additional static tolerance/error gate for that branch.
+A second unit-coordinate example shows that the star and main-loop tolerance
+semantics disagree even when that gate is satisfied.
+We prove a conditional fast-walk theorem for separated transverse crossings,
+and distinguish it from the broader historical finite-cursor reference
+resolver, which is not implemented in the measured path. All pictures are
+native, parameterized TikZ; 2D sections illustrate the 3D topology without
+claiming a measured 2D PumiTally implementation.
+\end{abstract}
+\textbf{Status.} A rigorous geometric cover/admission result and a restricted
+floating-point traversal theorem are available. A proof of unconditional
+completion for \emph{all} flights admitted by the current \code{cache.valid}
+contract is false: the reproduced tangency and interior-face cases below are counterexamples.
+No exact arithmetic is required to repair that particular missing numerical
+gate. A complete general traversal proof still needs the event-progress and
+boundary/collar obligations stated in Section~\ref{sec:progress}.
+\tableofcontents\clearpage
+
+\section{Scope, semantics, and assumptions}
+The measured production path is \code{entity_native::PrecomputedGeometry}
+and \code{entity_native::walk<3>}, called by PumiTally's private fused adapter.
+It uses one authoritative entity ID and dimension, plus the application's
+physical origin, destination, and physics fields. A region used to emit a
+cell tally is a temporary local \emph{carrier}; it is not another persistent
+location. Temporary parameter/status arrays do not migrate. Before a handoff
+migrates a particle, commit the current physical point and rebase its parameter.
+
+Assume a finite, embedded, conforming, face-to-face linear tetrahedral complex;
+no gaps, overlapping cell interiors, or hanging nodes; consistent shared
+coordinates; positive orientation compatible with Omega\_h codes; manifold
+facets with one or two cells; complete upward/downward incidence. These are
+mesh prerequisites, not all checked by cache preparation. Initially the true
+point is in a cell or on the actual mesh boundary, and its supplied entity
+star contains a containing cell. An arbitrary exterior-but-within-tolerance
+birth is excluded. Nonconvex re-entry and distributed star completion are
+outside this implementation. Local shape quality cannot bound separation
+between unrelated boundary sheets.
+
+For stored binary64 endpoints $a,b$, the reference trajectory is
+\begin{equation}p(t)=a+t(b-a),\quad 0\le t\le1,\qquad L=\norm{b-a}.\label{eq:path}\end{equation}
+The entity label supplies adjacency; it does not project or snap $p(t)$.
+The implementation reconstructs a rounded representation of this point from
+the original flight endpoints. It stores the traversal parameter instead of
+repeatedly subtracting distance from a remaining-flight length.
+Within a tolerance band, element attribution can differ from the exact
+zero-tolerance partition. This is distinct from losing physical path length.
+A proof of exact cellwise attribution would need a different contract.
+
+\textbf{2D nomenclature.} A 2D region is a triangle; its facet/face is an edge;
+its remaining lower-dimensional entity is a vertex. There is no fourth
+independent entity dimension in a triangle. We therefore show actual 2D
+region/facet/vertex walks and a 2D cross-section normal to a 3D mesh edge.
+The latter illustrates the separate 3D edge case. The final precomputed
+PumiTally geometry currently asserts dimension three.
+
+\section{Implemented walk and classification}
+\subsection{Walk state and event contract}
+\code{State} holds flight origin/destination, entity, parameter and status.
+The callback receives the physical piece endpoints, region, entity, exit
+facet and length; it can change the destination and request proceed,
+terminate, or handoff. PumiTally uses a constant per-ray weight and vacuum
+termination. It does not perform OpenMC sampling inside the kernel.
+
+The following pseudocode preserves the actual decisions, including guards.
+It is not the historical interval-subdivision reference algorithm.
+\begin{lstlisting}[caption={Current scalar walk, simplified only for presentation.}]
+WALK(state, budget):
+  v = destination - origin
+  require endpoints in the prepared coordinate envelope
+  x = reconstruct(origin, destination, parameter)
+  carrier = INCIDENT_REGION(entity, x, v)
+  incoming_face = NONE
+  repeat up to budget:
+    if carrier == UNRESOLVED: return UNRESOLVED
+    if carrier == EXTERIOR:
+      emit zero-length boundary event; process callback
+      exit, stop, hand off, or restart changed flight
+    next = 1; exit = NONE; near_faces = empty
+    for each facet F of carrier (orientation from Omega_h):
+      target = shared_plane(F, destination)
+      if abs(target.value) <= subtree_band(F) + target.error:
+        mark F in near_faces
+      if F == incoming_face or target is not certified outside:
+        continue
+      slope = shared_plane(F, v, direction=true)
+      if slope is not certified outward: return UNRESOLVED
+      start = shared_plane(F, origin)
+      # PrecomputedGeometry's refinement is the same scalar form.
+      t = -start.value / slope.value
+      if not (parameter < t <= 1): return UNRESOLVED
+      retain smallest t strictly below next
+    x = reconstruct(origin, destination, next)
+    if exit exists: entity = DESCEND(exit, x, known=true)
+    else: classify descendants of near_faces, or retain carrier
+    if classification unsupported: return UNRESOLVED
+    length = (next - parameter) * norm(v)
+    following = carrier if no exit
+                else other adjacent cell if entity is a facet
+                else INCIDENT_REGION(entity, x, v)
+    emit true piece; update parameter/entity; process callback
+    if destination changed: restart at x using entity's star
+    else if crossing: carrier = following; incoming_face = exit
+    honor terminate, destination completion, exterior and handoff
+  return YIELDED
+\end{lstlisting}
+The norm is evaluated in the retained piece-length operation; the separate
+experiment caching it was not adopted. A budget bounds a kernel's work; it
+is not itself a proof of geometric forward progress. PumiTally bounds the
+number of resumed passes and reports noncompletion explicitly.
+
+\begin{lstlisting}[caption={Recursive classifier with sound descendant pruning.}]
+DESCEND(entity e of dimension d, point x, known):
+  best = NONE
+  visit children only if their precomputed subtree bound permits
+  recursively test children, including their descendants
+  if any child/subchild is admitted:
+    return minimum by (dimension, global entity ID)
+  if d is lower than region dimension:
+    if scalar finite-entity distance(x,e) <= admission_cutoff[e]:
+      return e
+    return UNSUPPORTED if known else NONE
+  return region e if known else UNSUPPORTED
+\end{lstlisting}
+Region-to-face pruning uses the cached unit plane; face-to-edge pruning
+uses the face's cached projected barycentric forms. Edge tests use clamped
+finite-segment projection; vertices use Euclidean distance. A supporting
+plane is only a pruning test, never the final finite-entity distance test.
+
+The final tie policy is global ID, \emph{not closest vertex}. In a certified
+single-cell patch the locality/intersection conditions below leave a unique
+minimal entity, so a distinct-vertex tie cannot occur there. This is not a
+claim of globally closest-vertex classification across unrelated stars.
+
+\subsection{Topological continuation}
+A known region directly supplies its carrier. At a facet crossing, use the
+other incident cell, without a region-location solve. At edges/vertices,
+enumerate only the entity's upward star. A candidate cell checks only the
+facets containing that entity. A certified outside offset or outward
+slope rejects it; uncertainty can be retained only if the remainder is
+certified inside the face's inner band. Remaining candidates are ordered
+by global cell ID. This is a local geometric check within adjacency, not
+an unrestricted general classifier.
+
+\begin{figure}[htbp]\centering
+\begin{tikzpicture}[scale=.93]
+\begin{scope}
+ \EntityTriangle{a}{(0,0)}{(3,0)}{(1.5,2)}
+ \node[pt,label=left:$x$] at (1,.65){};\draw[ray] (1,.65)--(2,.75);
+ \node[lab] at (1.5,2.45){1. Region interior};
+ \node[lab,text width=4cm,anchor=north] at (1.5,-.35){Descend near children only.\\No admitted child: retain region.};
+\end{scope}
+\begin{scope}[xshift=4.7cm]
+ \EntityTriangle{b}{(0,0)}{(3,0)}{(1.5,2)}
+ \draw[mesh] (0,0)--(1.5,-1.1)--(3,0);
+ \draw[ray] (1.1,.65)--(1.7,-.45);\node[pt] at (1.455,0){};
+ \draw[edgeorange,very thick] (0,0)--(3,0);
+ \node[lab] at (1.5,2.45){2. Facet / edge in 2D};
+ \node[lab,text width=4cm,anchor=north] at (1.5,-1.35){Check endpoints first.\\Otherwise select other cell by adjacency.};
+\end{scope}
+\begin{scope}[xshift=9.4cm]
+ \EntityTriangle{c}{(0,0)}{(3,0)}{(1.5,2)}
+ \draw[mesh] (0,0)--(-.6,1)--(1.5,2);
+ \draw[mesh] (0,0)--(.6,-1)--(3,0);
+ \draw[mesh] (-.6,1)--(-.6,-1)--(.6,-1) (0,0)--(-.6,-1);
+ \draw[ray] (.7,.35)--(-.3,-.15);\node[pt] at (.06,.03){};
+ \node[lab] at (1.5,2.45){3. Vertex};
+ \node[lab,text width=4cm,anchor=north] at (1.4,-1.35){Overlapping edge bands promote\\to vertex; inspect its incident cells.};
+\end{scope}
+\end{tikzpicture}
+\caption{Step-by-step 2D cases. Orange finite-edge capsules and red vertex
+balls are magnified. Blue paths stay at their true positions, including
+points associated with a nearby vertex. All triangles use the same reusable
+\texttt{EntityTriangle} macro with explicit nodes and radii.}\label{fig:steps}
+\end{figure}
+
+\begin{figure}[htbp]\centering
+\begin{tikzpicture}
+ \coordinate (o) at (0,0);\fill[vertexred!10] (o) circle(.65);
+ \foreach \angle in {0,60,120,180,240,300}{\draw[mesh] (o)--(\angle:2);}
+ \draw[mesh] (0:2)--(60:2)--(120:2)--(180:2)--(240:2)--(300:2)--cycle;
+ \draw[edgeorange!40,line width=7pt] (180:2)--(0:2);
+ \draw[edgeorange!40,line width=7pt] (120:2)--(300:2);
+ \draw[mesh] (180:2)--(0:2) (120:2)--(300:2);
+ \draw[vertexred,dashed] (o) circle(.65);\node at (0,0){$\odot$};
+ \draw[ray] (-1.45,.24)--(.2,.24)--(1.35,.24);
+ \node[lab] at (0,2.35){4. Three-dimensional edge: normal cross-section};
+ \node[lab,text width=6.3cm,anchor=west] at (3,0){
+ 1. The central axis is a 3D edge.\\
+ 2. Face bands overlap in its tube.\\[.5em]
+ 3. Classify face $\to$ edge; test endpoints.\\
+ 4. If neither endpoint is admitted, retain\\the edge and inspect its incident tetrahedra.};
+\end{tikzpicture}
+\caption{The separate edge case in 3D. A 2D slice shows the edge's complete
+incident star. The actual query offset is retained; it is not moved onto
+the central axis. Figure~\ref{fig:steps}'s vertex case is the next descent
+when a 3D edge endpoint is admitted.}\label{fig:edge}
+\end{figure}
+
+\section{Floating-point model and stored distance certificates}
+Use IEEE binary64 round-to-nearest, $u=2^{-53}$ and
+$\gamma_k=ku/(1-ku)$. Assume the stated operations have their specified
+rounding, no fast-math reassociation or flush-to-zero, and no unaccounted
+overflow or underflow. Correctly rounded elementary square roots and
+outward \code{nextafter} padding are part of the interval contract.
+The source rejects fast-math macros, but build/runtime arithmetic behavior
+remains an explicit precondition. These are ordinary binary64 error
+bounds, not arbitrary-precision arithmetic in the walk.
+
+The preparation domain is $|a_j|,|b_j|\le C$. The default is
+$C=4\max(1,\max|\text{mesh coordinates}|)$; $C\le2^{100}$ and all mesh
+coordinates must fit. The stored-coordinate mesh defines the reference
+geometry. Intended CAD-coordinate uncertainty is not included automatically.
+The preparation uses the outward bound
+\begin{equation}
+ \epsilon_x=\operatorname{up}(16uC+2^{-1070})
+\end{equation}
+for each coordinate of point reconstruction (Euclidean error at most
+$\sqrt3\,\epsilon_x$), and bounds offset magnitudes by
+$2C+2\epsilon_x$. Coefficient-construction, query-subtraction and dot-product
+errors are accumulated before walking. For a cached form
+$\widehat \ell(x)=\fl(\sum_j\widehat c_j\widehat \delta_j)$, the structure is
+\begin{equation}
+ E_\ell\ \ge\ \gamma_8\sum_j|\widehat c_j|D_j
+ +\sum_j|\widehat c_j-c_j|D_j
+ +\sum_j|c_j|\epsilon_{\delta,j}+\epsilon_{\rm subnormal}.\label{eq:form}
+\end{equation}
+Every bound expression is outward-enclosed during setup. The exact scalar
+operation graph, not a presumed universal constant, determines its error.
+
+Let $E_0,E_1,E_2$ be the dimensionwise global maxima bounding scalar
+vertex, finite-edge and finite-face distance errors. Finite-edge distance
+uses a clamped projection (the clamp is 1-Lipschitz). Finite-face distance
+uses the unit plane when projected barycentrics are inside, otherwise the
+minimum of three finite-edge distances. A possibly wrong projection
+branch adds the bound $2H_F(E_s+E_t+E_{1-s-t})$. This covers distance to the
+\emph{finite} face; a plane-only error would not suffice.
+
+\textbf{Actual inflation, including the extra margin.} The implementation
+passes $\Delta_d=\operatorname{up}(2E_d)$ into \code{build_hierarchy}; that
+routine sets outer radius $\tau_e=\operatorname{up}(c_e+2\Delta_d)$.
+Thus it is approximately $c_e+4E_d$, not the minimum theoretical $c_e+2E_d$.
+The scalar admission cutoff is $A_e=\operatorname{up}(c_e+E_d)$, and stage 6
+checks $\operatorname{up}(A_e+E_d)\le\tau_e$.
+
+\begin{lemma}[Finite-precision admission]\label{lem:admit}
+If $|\widehat d_e(x)-\dist(x,e)|\le E_d$, then
+$\dist(x,e)\le c_e$ implies admission, and admission implies
+$\dist(x,e)\le\tau_e$ under the stored cutoff check.
+\end{lemma}
+\begin{proof}
+For an inner point, $\widehat d_e\le c_e+E_d\le A_e$.
+An admitted point has true distance at most $A_e+E_d\le\tau_e$.
+This is precisely an $a\pm\epsilon$ comparison model.\end{proof}
+
+Subtree pruning retains the maximum outer radius of every descendant.
+A descendant is contained in its ancestor; a point within its outer
+radius cannot be farther from the ancestor plane. Inflate that plane
+pruning bound by its form error. For face barycentrics, multiply the edge
+subtree radius by an outward upper bound on the appropriate gradient norm,
+then add its form error. These arguments prove pruning does not exclude an
+admitted descendant, provided the underlying distance/form bounds hold.
+
+\section{Shape, sizing, grading, and the geometric cover proof}
+For a tetrahedron $R$, let $H_R$ be its diameter, $h_i$ its opposite-vertex
+altitudes, $h_R=\min_i h_i$, and $\kappa_R=H_R/h_R$. The code uses
+outward upper diameters and lower altitudes. With barycentrics $\lambda_i$,
+$\norm{\nabla\lambda_i}=1/h_i$ and physical facet-plane distance is
+$|\lambda_i|h_i$. Positive Jacobian alone gives no useful lower altitude.
+For the edge-basis matrix $B$, a sufficient aspect bound is
+$\kappa_R\le\sqrt6\,\operatorname{cond}_2(B)$.
+
+The stored face seed $c_F=f_F$ is $\alpha$ times the minimum of the face's
+own altitudes and the normal heights of its immediate cofaces, shared by
+MIN reduction. Treat the final positive stored $f_F$ as an input radius.
+Edge/vertex covers use MAX reductions over incidence, before the next
+hierarchy level. This makes a single radius independent of the incident
+cell/rank evaluating it; distributed traversal still needs complete stars.
+
+\begin{lemma}[Ambient finite-entity covers]\label{lem:cover}
+For $F_i\cap F_j=E$ in $R$, arbitrary $x\in\R^3$, and distances at most
+$r_i,r_j$ to those finite faces,
+\begin{equation}
+ \dist(x,E)\le\min\{r_i+H_R(r_i+r_j)/h_j,
+                         r_j+H_R(r_i+r_j)/h_i\}.\label{eq:fe}
+\end{equation}
+For $E_1=[v,a]$, $E_2=[v,b]$ with distances at most $r_1,r_2$,
+\begin{equation}
+ \norm{x-v}\le\min\{r_1+|E_1|(r_1+r_2)/h_a,
+                         r_2+|E_2|(r_1+r_2)/h_b\}.\label{eq:ev}
+\end{equation}
+For the mixed pair $E=[v,a]$ and face $F_a$ opposite $a$,
+\begin{equation}
+ \norm{x-v}\le r_E+|E|(r_E+r_F)/h_a.\label{eq:mixed}
+\end{equation}
+\end{lemma}
+\begin{proof}
+Project $x$ onto a nearest point $y$ of the first finite face/edge; this
+costs at most its radius. Distance to the second entity is 1-Lipschitz,
+so its distance from $y$ is at most the sum of radii. The relevant
+barycentric coordinate vanishes on the second entity and has Lipschitz
+constant $1/h$. Moving $y$ to the intersection costs at most $H_R$ times
+that coordinate for two faces, or $|E|$ times it on an edge. Interchange
+the two projections to get the minimum where applicable.\end{proof}
+
+The implemented hierarchy takes the maximum of Equation~\eqref{eq:fe}
+over incident face pairs for each edge; then the maxima of
+Equations~\eqref{eq:ev} and \eqref{eq:mixed} for each vertex. The mixed
+face--edge term is required: face-pair and edge-pair tests alone omit a
+possible overlap. Scalar ordering $\tau_v>\tau_E>\tau_F$ is insufficient.
+
+\begin{proposition}[Single-cell locality and a unique minimal entity]
+Let $R_{\max,R}$ be the maximum stored outer radius of all proper
+subentities of $R$. Require the code's guard
+\begin{equation}4R_{\max,R}<h_R.\label{eq:local}\end{equation}
+With sound admission and pruning, the admitted proper subentities in a
+single-cell patch have a unique minimal entity, if any are admitted.
+All their stars are included in that minimal entity's star.
+\end{proposition}
+\begin{proof}
+Disjoint subentities are separated by at least $h_R/2$: sum the barycentrics
+on the smaller of their vertex sets (at most two vertices in a tetrahedron).
+It equals one on that entity, zero on the other, and has gradient norm
+at most $2/h_R$. Their outer neighborhoods cannot overlap by
+Equation~\eqref{eq:local}. Intersecting admitted subentities have their
+intersection inside its constructed inner cover by Lemma~\ref{lem:cover},
+so the intersection is admitted by Lemma~\ref{lem:admit}. Repeated pairwise
+intersection of this finite family therefore gives a unique minimal
+admitted entity. If $g\subseteq e$, then $\Star(e)\subseteq\Star(g)$.
+Descending retains rather than removes the incident cells.\end{proof}
+This is a local result. It does not assert canonical classification from
+an arbitrary unrelated starting cell, or certify nonincident boundary-sheet
+clearance. If a shared face is within its inner radius, both incident cells
+can descend through that same face; intersection closure forces their minima
+into it, giving the same local minimum.
+
+\subsection{A usable sufficient size/shape inequality}
+Put $\kappa=\max_R H_R/h_R$, $\beta=1+2\kappa$, $f_{\max}=\max_F f_F$.
+Using outward evaluation throughout, a sufficient global bound for the
+implemented ambient hierarchy is
+\begin{equation}
+ R_*\le\beta^2(f_{\max}+2\Delta_2)+2\beta\Delta_1+2\Delta_0.
+ \label{eq:rmax}
+\end{equation}
+The mixed term is covered because the edge inner radius is at least the
+incident face outer radii. Consequently
+\begin{equation}
+ 4\{\beta^2(f_{\max}+2\Delta_2)+2\beta\Delta_1+2\Delta_0\}<h_{\min}
+ \label{eq:shape}
+\end{equation}
+is sufficient for locality; the actual per-cell test is less conservative.
+This exposes both shape ($\kappa$) and sizing/coordinate range
+($E_d/h_{\min}$, influenced by $C/h_{\min}$). On graded meshes use actual
+incident radii/altitudes rather than a global $f_{\max}/h_{\min}$ estimate.
+A bad cell can increase dimensionwise global error bounds even elsewhere.
+
+Ignoring numerical inflation only for illustration, a quasi-uniform
+$f_{\max}/h_{\min}\le\alpha\kappa$ gives the following sufficient locality
+left side $4\kappa(1+2\kappa)^2\alpha$, with $\alpha=10^{-8}$:
+\begin{center}\begin{tabular}{rrrrr}\toprule
+$\kappa$&$\sqrt6$&10&40&100\\\midrule
+locality left side&$3.41\,10^{-6}$&$1.76\,10^{-4}$&$1.05\,10^{-2}$&$1.62\,10^{-1}$\\\bottomrule
+\end{tabular}\end{center}
+These are sufficient geometric illustrations, not measured mesh acceptance
+limits. Actual certificates must include outward error inflation and the
+additional traversal conditions below. A nondimensional Jacobian/condition
+bound is useful; an absolute volume cutoff alone is scale-dependent.
+
+\begin{figure}[htbp]\centering
+\begin{tikzpicture}
+ \EntityTriangle[ab=.055,bc=.035,ca=.055,va=.17,vb=.20,vc=.17]{g}{(0,0)}{(3,0)}{(1.5,2)}
+ \EntityTriangle[ab=.025,bc=.025,ca=.035,va=.20,vb=.22,vc=.17]{h}{(3,0)}{(3.8,.55)}{(1.5,2)}
+ \draw[<->] (1.5,0)--(1.5,2);\node[lab,fill=white] at (1.5,1){$h_{\rm coarse}$};
+ \draw[<->] (3.72,.58)--(3.13,.65);\node[lab,anchor=west] at (4.0,.55){small $h$};
+ \node[lab] at (1.3,-.55){Large regular cell};
+ \node[lab] at (3.5,2.35){Smaller / skewed neighbor};
+ \node[lab,text width=6cm,anchor=west] at (5.6,1.05){Shared facet seed uses adjacent minimum scale.\\The same facet gets one radius on both sides.\\[.6em]Edge/vertex covers use maximum incident shape-dependent requirements.\\Require $4R_{\max,R}<h_R$ afterward.};
+\end{tikzpicture}
+\caption{Grading and shape both matter. Display radii are enlarged schematic
+values, not the $10^{-8}$ physical radii or an acceptance certificate.
+The shared sloped edge has the same radius in both triangle calls.
+Per-edge/per-vertex arguments make the diagram reproducible for other nodes.}
+\end{figure}
+
+\clearpage
+\section{Uncertain cases: what adjacency resolves}
+\begin{figure}[htbp]\centering
+\begin{tikzpicture}
+\begin{scope}
+ \coordinate (v) at (0,0);\coordinate (a) at (2.2,.4);\coordinate (b) at (2.2,-.4);
+ \EntityBand{v}{a}{.12}\EntityBand{v}{b}{.12}
+ \draw[mesh] (a)--(v)--(b);\draw[vertexred,dashed] (v) circle(.25);
+ \node[pt,label=above:$x$] at (.6,0){};
+ \node[lab,text width=4.5cm,anchor=north] at (.7,-1.15){Arbitrary radius ordering misses\\the acute-wedge overlap.};
+ \node[lab] at (1,1.2){Face/edge decisions can disagree};
+\end{scope}
+\begin{scope}[xshift=5.3cm]
+ \coordinate (v) at (0,0);\coordinate (a) at (2.2,.4);\coordinate (b) at (2.2,-.4);
+ \EntityBand{v}{a}{.12}\EntityBand{v}{b}{.12}\EntityBall{v}{.82}
+ \draw[mesh] (a)--(v)--(b);\node[pt,label=above:$x$] at (.6,0){};
+ \draw[ray] (.4,.015)--(1.7,.015);
+ \node[lab,text width=5.5cm,anchor=north] at (1,-1.15){A shape-dependent vertex cover contains\\the overlap and retains both edge stars.};
+ \node[lab] at (1,1.2){Promote, then use adjacency};
+\end{scope}
+\end{tikzpicture}
+\caption{Local magnification near an acute vertex; the cell endpoints are
+outside the magnified neighborhood. For equal ray-band radius $r$ and
+angle $\theta$, the overlap extends $r/\sin(\theta/2)$ along the bisector.
+A merely larger vertex radius can still be too small. Blue remains at
+$x$, rather than snapping to the vertex. In 3D the analogous promotion
+is face-pair $\to$ edge, then edge-pair/mixed pair $\to$ vertex.}
+\end{figure}
+
+\begin{figure}[htbp]\centering
+\begin{tikzpicture}
+ \EntityTriangle[ab=.045,bc=.045,ca=.045,va=.10,vb=.10,vc=.10]{q}{(0,0)}{(3,0)}{(1.2,1.8)}
+ \draw[dashed,edgeorange] (3,0)--(4.5,0);\node[pt,label=above:$x$] at (3.8,.02){};
+ \draw[<->] (3.05,-.35)--(3.8,-.35);\node[lab] at (3.5,-.65){finite distance};
+ \node[lab,text width=5.5cm,anchor=west] at (5,.8){Near a supporting line is not near\\its finite edge. Prune by the line;\\admit using clamped finite distance.};
+\end{tikzpicture}
+\caption{The infinite-ray/supporting-plane pitfall. A finite-segment test
+rejects the distant extension. This is a classification illustration,
+not an admissible exterior starting state for transport.}
+\end{figure}
+
+\clearpage
+\section{A reproduced numerical gap and its static gate}\label{sec:gap}
+The classifier's outer inflation alone does not match every traversal
+comparison. \code{ambiguous_direction_within_band} uses the \emph{inner}
+face radius and tests, for the entire remaining normalized flight,
+\begin{equation}
+ (|\widehat A|+P_F+|\widehat B|+P_F)(1+2^{-48})\le f_F,
+ \label{eq:band}
+\end{equation}
+where $P_F$ is the cached unit-plane error. The same $P_F$ bounds both
+position and direction forms in this class. The call is reached when
+$|\widehat A|\le P_F$ and $|\widehat B|\le P_F$; otherwise certified side
+or direction tests decide. Thus the following \emph{additional} static gate
+is sufficient for this uncertain-direction branch:
+\begin{equation}
+ f_F\ge \operatorname{up}\{4P_F(1+2^{-48})\},\label{eq:floor}
+\end{equation}
+with outward padding for the stored sum/product. This gate is not
+currently checked by \code{prepare}. It does not certify all other
+traversal branches.
+
+
+\subsection{The lower and upper tolerance window}
+Let $s_F$ be the stored neighboring scale used to seed $f_F=\fl(\alpha s_F)$,
+and $s_{\max}=\max_F s_F$. In real arithmetic the following are sufficient
+bounds to be checked outward against the stored values:
+\begin{align}
+ \alpha_{\min}&=\max_F\frac{4P_F(1+2^{-48})}{s_F},\\
+ \alpha_{\max}&=\frac{h_{\min}/4-2\beta^2\Delta_2-2\beta\Delta_1-2\Delta_0}
+                       {\beta^2s_{\max}}.\label{eq:alphawindow}
+\end{align}
+A nonempty interval $\alpha_{\min}\le\alpha<\alpha_{\max}$ supplies both the
+uncertain-direction inner floor and the sufficient locality upper bound.
+Check the rounded $f_F$ and the actual per-cell hierarchy afterward;
+these algebraic bounds do not replace the stored-value checks. The errors
+depend on the mesh and coordinate envelope, not on this choice of $\alpha$.
+This is a constructive size/shape/precision restriction. It does not close
+the separate root-progress obligations in Section~\ref{sec:progress}.
+
+\begin{proposition}[The cache-validity implication is insufficient]
+A regular, positively oriented conforming mesh can pass the implemented
+cache checks and still return \code{unresolved} for a true boundary-tangent
+flight. Neither bounded aspect ratio alone nor the existing locality guard
+implies Equation~\eqref{eq:floor}.
+\end{proposition}
+\begin{proof}
+Use the six-tetrahedron unit cube and translate every coordinate by
+$10^6$. Let $a$ be the centroid of a horizontal boundary triangle and
+$b=a+(1/32,0,0)$, remaining inside that triangle. Supply the actual
+boundary-face entity. The position and direction plane values are zero;
+the direction vector is nonzero. The precomputed sign method therefore
+returns uncertainty and the whole-band test requires at least $2P_F\le f_F$.
+The CPU executable audit reports $P_F=3.1086276\,10^{-8}$ and
+$f_F=7.0710678\,10^{-9}$, while the cache is valid. The test fails and
+\code{incident_region} returns unresolved at $t=0$. Translation does not
+change altitudes, aspect ratio, or conformity.\end{proof}
+
+\begin{center}\begin{tabular}{rrrr}\toprule
+Translation & $\alpha$ & $4P_F/f_F$ & Walk status\\\midrule
+0&$10^{-8}$&$1.76\,10^{-5}$&complete\\
+$10^5$&$10^{-8}$&1.76&complete\\
+$10^6$&$10^{-8}$&17.59&unresolved\\
+$10^6$&$10^{-4}$&$1.76\,10^{-3}$&complete\\
+$10^8$&$10^{-8}$&1758.50&unresolved\\
+$10^8$&$10^{-4}$&0.176&complete\\\bottomrule
+\end{tabular}\end{center}
+All six displayed caches are valid. The gate is sufficient, not necessary:
+the $10^5$ example completes despite failing the conservative $4P_F$ gate.
+Source and output are preserved under \code{reports/examples/}.
+This is explicit noncompletion, not an observed silent deletion. It is a
+counterexample to an unconditional completion theorem for the current
+cache contract, not to adjacency-based tolerance walking as a design.
+
+\begin{figure}[htbp]\centering
+\begin{tikzpicture}
+ \fill[edgeorange!18] (0,-.13) rectangle (5,.13);
+ \draw[mesh] (0,0)--(5,0);\draw[ray] (.6,.025)--(4.4,.025);
+ \node[lab] at (2.5,.65){Band-associated parallel flight: no exact side decision is needed};
+ \draw[<->] (5.3,-.13)--(5.3,.13);\node[lab,anchor=west] at (5.55,0){inner face band $f_F$};
+ \draw[vertexred,thick] (.4,-.6)--(.4,-.25) (4.5,-1)--(4.5,-.25);
+ \node[lab,text width=3.8cm,anchor=north] at (1.1,-1.25){Near origin: cached error\\fits the inner band.};
+ \node[lab,text width=5cm,anchor=north] at (6.1,-1.25){Same mesh translated: $uC$ grows.\\Inflating outer classification bands\\alone does not satisfy the inner-band test.};
+\end{tikzpicture}
+\caption{Coordinate scale versus mesh size is an independent numerical
+parameter. Raising the prepared inner floor and rebuilding the hierarchy
+can fix this branch without adding exact predicates to the hot loop, but
+must still pass the upper locality limit.}
+\end{figure}
+
+
+\subsection{A second counterexample: inconsistent star/continuation thresholds}
+\label{sec:nearface}
+The numerical floor is not sufficient for full completion. This case uses
+the \emph{untranslated} six-tetrahedron unit cube, $\alpha=10^{-8}$, a valid
+face entity, and two endpoints strictly inside the same tetrahedron.
+
+Let $P$ be the unit-plane error of an interior facet, and orient its signed
+form inward to the lower-ID cell $R_0$. Start just across that facet in its
+other cell $R_1$, with the whole short flight inside the facet's physical
+band. The computed forms can be approximately
+\begin{equation}
+ \widehat A=-\tfrac34P,\qquad\widehat B=-\tfrac34P,\qquad
+ \widehat T=-\tfrac32P,\qquad f_F\gg4P.\label{eq:nearface}
+\end{equation}
+Star selection permits $R_0$: its start offset and slope are uncertain,
+and the whole-flight band test costs only about $3.5P<f_F$. Its smaller
+ID wins the tie. But the main scan calls the destination certified outside
+because $\widehat T<-P$, then demands $\widehat B<-P$ to cross. That fails,
+and the walk returns unresolved at the unchanged start.
+
+The CPU executable audit reproduces this on all six interior cube facets.
+For the first facet it reports
+\begin{center}\begin{tabular}{lr}\toprule
+Quantity&Value\\\midrule
+$f_F$&$7.0710678118654751\,10^{-9}$\\
+$P$&$4.4445896350302763\,10^{-14}$\\
+$\widehat A/P$&$-0.7505642548$\\
+$\widehat B/P$&$-0.7489096375$\\
+$\widehat T/P$&$-1.4997071041$\\
+Selected carrier / actual cell&0 / 1\\
+Walk status / parameter&unresolved / 0\\\bottomrule
+\end{tabular}\end{center}
+The input classifier itself returns the shared face. An independent exact
+rational determinant check of the \emph{stored binary64} endpoints gives
+minimum barycentrics $425/2^{53}>0$ and $849/2^{53}>0$ in $R_1$.
+Convexity therefore puts the entire true flight in that tetrahedron.
+This is not an exterior-but-within-tolerance birth, poor shape, or a failure
+to satisfy the new inner numerical floor.
+
+\begin{figure}[htbp]\centering
+\begin{tikzpicture}
+ \fill[edgeorange!15] (-2.2,-1.25) rectangle (2.2,1.25);
+ \draw[mesh] (0,-1.45)--(0,1.45);
+ \node[lab] at (-1.1,.85){$R_0$\\lower ID};\node[lab] at (1.1,.85){$R_1$\\true carrier};
+ \node[pt,label=below:$a$] at (.75,-.2){};
+ \node[pt,label=below:$b$] at (1.5,-.2){};\draw[ray] (.75,-.2)--(1.5,-.2);
+ \node[lab] at (0,-1.9){Magnified normal coordinate in units of $P$};
+ \node[lab,text width=7cm,anchor=west] at (3,.6){1. Both cells are allowed by the face band.\\The canonical tie picks $R_0$.};
+ \node[lab,text width=7cm,anchor=west] at (3,-.6){2. The scan tests outside with $P$, not $f_F$.\\The target is outside $R_0$, but the slope\\is too uncertain for its crossing rule.};
+\end{tikzpicture}
+\caption{A band-associated flight inside the mesh. Orange denotes only a
+tiny magnified portion of the face band, which extends far beyond the
+picture ($f_F/P\approx1.6\,10^5$). The true endpoints stay in $R_1$.
+A tolerance-valid scoring carrier needs continuation rules consistent
+with its association. Increasing an already-large $f_F$ cannot fix the
+roundoff-only scan condition.}\label{fig:nearface}
+\end{figure}
+The repair must preserve a carrier/collar invariant with coherent band
+semantics, or select a more strongly certified carrier. A band-aware
+noncrossing decision on the uncertain branch is one design option; it
+has not been implemented or proved here. No need for exact arithmetic
+follows from this example. It is a logic-contract mismatch.
+
+\section{What can be proved about the current fast traversal?}\label{sec:progress}
+The preceding theorems prove promotion, admission and local adjacency
+coverage. They do not establish root accuracy, root order, or progress of
+\code{t=-start/slope}. Mesh shape is independent of ray direction: a
+well-shaped tetrahedron can have a tangent or arbitrarily grazing ray.
+Classification of that ray does not intrinsically need an exact sign;
+the implemented arithmetic guards still need a matching proof.
+
+For a true facet equation $A+Bt=0$, let $|\widehat A-A|\le P_A$,
+$|\widehat B-B|\le P_B$, $|B|\ge s>2P_B$, and $0\le t_*\le1$.
+For a normally rounded accepted quotient $\widehat t\le1$,
+\begin{equation}
+ |\widehat t-t_*|\le
+ \frac{P_A+P_B}{s-P_B}+\frac{u}{1-u}=:\delta_t .\label{eq:root}
+\end{equation}
+Subtract the exact ratios before adding the quotient-rounding term to
+prove this bound. Division by a small slope cannot be controlled by
+$\kappa_R$ alone. Spatial displacement at the computed crossing is bounded
+by $L\delta_t+\sqrt3\,\epsilon_x$.
+
+\begin{theorem}[A sufficient transverse-flight envelope]
+Assume sound distance/form certificates, accepted local hierarchy, a valid
+initial carrier (or a certified entering boundary carrier), no callback
+redirects, and a straight flight with only simple facet-interior crossings.
+Let its distinct crossing parameters, including 0 and 1, be separated by
+$g>0$. For every relevant crossing require the slope bound above,
+$\delta_t<g/4$, and
+\begin{equation}
+ L\delta_t+\sqrt3\,\epsilon_x\le\min_F f_F,\qquad
+ \dist(p(t_*),\partial F)>R_*+L\delta_t+\sqrt3\,\epsilon_x.\label{eq:transverse}
+\end{equation}
+Require destination plane signs to have $2P_F$ clearance wherever they
+control exit decisions. With sufficient event budget/resumption capacity,
+the current scalar walk completes or exits after finitely many events,
+without unresolved decisions or skipped ordered parameter intervals.
+\end{theorem}
+\begin{proof}
+Induct on the exact cell crossings. The root-error bound and parameter
+separation preserve ordering and put the next quotient strictly after the
+previous stored parameter and before 1. The certified slope/endpoint
+margins satisfy the scan's sign guards. The spatial bound puts the rounded
+crossing in the facet's inner band, so admission succeeds. Its boundary
+clearance prevents classification to an edge or vertex. Complete manifold
+adjacency therefore selects exactly the next cell. A straight line has a
+connected intersection with a convex cell, so it does not re-enter that
+cell; the number of crossings is finite. The final point satisfies the
+terminal tests. Consecutive stored parameters strictly increase; their
+intervals telescope and cover the traversed parameter range.\end{proof}
+This is an actual conditional theorem for the implemented fast path. It
+is deliberately not a theorem for all edge/vertex or grazing flights.
+The sufficient margins are not all enforced by current setup. A budget
+exhaustion is a yielded state, not successful completion.
+
+\subsection{Requirements for a general adjacency-only completion proof}
+For the remaining lower-dimensional cases, establish or implement:
+\begin{enumerate}
+\item The inner numerical floor in Equation~\eqref{eq:floor}, plus the
+existing upper locality bound. A nonempty tolerance window is required.
+\item A carrier/collar invariant after every low-dimensional incident-star
+selection, including all physically feasible nearby cells and boundary
+termination. Selection must not exclude a necessary adjacency merely
+because a nominal plane sign is uncertain.
+\item Ordered positive progress when root intervals overlap, the next
+quotient rounds back to the current parameter, or several crossings lie
+inside one entity band. The present scalar root guard can return
+unresolved; the classifier's intersection proof does not remove that guard.
+\item A finite termination bound for those coalesced events, and length/
+cell-attribution bounds when the carrier is a tolerance association.
+\end{enumerate}
+These are specific code-conformance obligations, not reasons to add
+arbitrary precision to every particle. Static preprocessing can resolve
+the demonstrated floor issue with no additional particle-loop arithmetic.
+Section~\ref{sec:nearface} already demonstrates a violation of the
+carrier/continuation contract on a well-shaped unit mesh.
+A bounded ambiguity mechanism would be a separate implementation and
+performance decision.
+
+\subsection{Relation to the previous reference proof}
+The November 23 report is archived unchanged in \code{reports/reference/}.
+It describes a more general reference resolver: retained feasible cells,
+interval admission of whole pieces, explicit clearance/collar bounds, and
+an exactly advancing finite dyadic parameter cursor. Its sufficient window
+involves both $H_{\max}/h_{\min}$ and a certified clearance $\rho$ from
+nonincident geometry. Those assumptions and cursor make a finite-progress
+argument possible without exact zero-tolerance side decisions.
+\textbf{The measured fast path does not execute that resolver.} Its theorem
+must not be cited as verification of the scalar quotient/incident-star
+implementation. This report replaces stale production pseudocode with the
+actual fast walk and separates the two claims explicitly.
+
+\section{Lengths, scoring, and precision}
+The implementation emits $(\widehat t_{i+1}-\widehat t_i)\norm{\widehat v}$,
+where $\widehat v=\fl(b-a)$, instead of subtracting nearly equal rounded
+Cartesian endpoints. In real arithmetic the stored parameter differences
+telescope. The numerical error includes direction subtraction, norm,
+parameter subtraction, product and tally accumulation. With nonnegative
+pieces, normal arithmetic gives an $O(u)$ per-piece evaluation error in
+absolute path length; accumulation of $N$ terms has the usual
+$\gamma_N\sum_i|w_i\ell_i|$ bound. Root errors can shift cell attribution
+by $O(L\delta_t)$ per uncertain boundary even when total length is retained.
+CUDA atomic ordering changes the accumulation order, not the reference
+physical trajectory. No bitwise reproducibility claim is made.
+
+The retained geometry itself is binary64. A new FP32 arithmetic implementation
+requires rebuilding every certificate with $u=2^{-24}$,
+including coordinate reconstruction and division guards. Merely changing
+particle storage or computing barycentrics in float does not inherit this
+FP64 analysis. The feasible window has a lower bound from arithmetic and
+an upper bound from mesh shape/locality. Local coordinate arithmetic may
+reduce $C/h$, but the current world-coordinate reconstruction must be
+analyzed as implemented. No measured FP32 speedup is asserted here.
+
+\section{Source map, checks, and reproducibility}
+\begin{longtable}{p{.47\linewidth}p{.46\linewidth}}
+\toprule Source & Contract audited\\\midrule\endhead
+\code{src/pumipic_entity_native.hpp} & Event loop, temporary carrier,
+incident-star selection, statuses, budgets and callback restart.\\
+\code{src/pumipic_entity_precomputed.hpp} & Coordinate envelope, scalar
+operation error budgets, finite distances, admissions and inner-band check.\\
+\code{src/entity_native/pumipic_entity_hierarchy.hpp} & Ambient graded covers,
+shared MAX reductions, mixed pairs and quarter-altitude locality.\\
+\code{src/entity_native/pumipic_entity_bounds.hpp} & Outward arithmetic,
+positive-orientation tetrahedral height/diameter bounds.\\
+\code{src/entity_native/pumipic_entity_trace.hpp} & Omega\_h facet IDs,
+borrowed alignment codes, direct opposite-cell adjacency. Generic geometry
+also contains predicate paths not used by the measured precomputed class.\\
+\code{src/entity_native/pumipic_entity_tolerances.hpp} & Minimum neighboring
+physical seed scales and shared MIN reductions.\\
+PumiTally \code{src/pumitally/NativeTallyTracer.cpp} & Fused input path,
+fixed per-ray weight, scalar callback and explicit completion scan.\\\bottomrule
+\end{longtable}
+
+The classification bound checks include 24,576 scalar distance queries
+and 6,656 shared-face queries per tested width; the independent long-double
+oracle is a test tool, not tracer arithmetic. Targeted API checks include
+analytic cell scores, padding memory checks and pause/reactivation. The
+production-mesh sweep covers 10k/100k/1M particles, five MFP values and CPU/GPU
+for the final adapter, on one 5,716,740-tetrahedron Wistell mesh. All accepted
+batches passed their aggregate weighted-path check. This is evidence,
+not a proof of all cellwise scores or every admissible flight.
+
+Compile \code{reports/examples/tangency-audit.cpp} and
+\code{reports/examples/nearface-audit.cpp} against the branch's CPU
+PumiPIC installation to reproduce Section~\ref{sec:gap}; they print the successful and unsupported cases.
+\code{reports/examples/verify_nearface.py} checks strict interior membership
+with an exact rational offline oracle, never in the tracer. The optional
+\code{--require-completion} flag makes either diagnostic fail when any
+walk does not complete, for use as a future strict regression. Its purpose is to expose the missing
+condition, not to accept a failing walk as a passing regression.
+Run \code{pdflatex -no-shell-escape -interaction=nonstopmode -halt-on-error}
+twice on this file. All pictures use native TikZ and share the
+\code{EntityTriangle}, \code{EntityBand} and \code{EntityBall} macros defined
+at the top. Change nodes/radii there or at the calls to reproduce different
+geometries; no generated bitmap or external drawing is required.
+
+\textbf{Conclusion.} Shape-aware physical covers and adjacency yield
+provable finite-precision local classification and a sound framework for
+robust walking. The actual final code also needs numerical-floor and
+progress contracts to support a general no-loss completion theorem.
+The translated tangency and exact-checked interior-face flight demonstrate
+why those contracts cannot be silently
+replaced by mesh-quality checks alone.
+\end{document}

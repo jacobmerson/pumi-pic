@@ -1,0 +1,13 @@
+cmake_minimum_required(VERSION 3.20)
+project(entity_proof_audit LANGUAGES CXX)
+find_package(pumipic REQUIRED)
+if(Kokkos_ENABLE_CUDA OR Kokkos_ENABLE_HIP)
+  message(FATAL_ERROR "This host-side audit requires a CPU PumiPIC installation")
+endif()
+add_executable(tangency_audit tangency-audit.cpp)
+target_compile_features(tangency_audit PRIVATE cxx_std_17)
+target_link_libraries(tangency_audit PRIVATE pumipic::pumipic)
+
+add_executable(nearface_audit nearface-audit.cpp)
+target_compile_features(nearface_audit PRIVATE cxx_std_17)
+target_link_libraries(nearface_audit PRIVATE pumipic::pumipic)
