@@ -143,7 +143,16 @@ inline Cache prepare(o::Mesh& mesh,double coordinate_limit=0,double alpha=1e-8){
   const std::array<double,3> error={{vertex_error,o::get_max(mesh.comm(),o::Reals(edge_errors)),o::get_max(mesh.comm(),o::Reals(face_errors))}};
   std::array<double,3> cover_error;
   for(int d=0;d<3;++d){cache.distance_error[d]=error[d];if(!Kokkos::isfinite(error[d])){cache.failure_stage=4;return cache;}cover_error[d]=(I(2)*I(error[d])).hi;}
-  const auto face_inner=e::neighbor_tolerances<3>(mesh,{{alpha,alpha,alpha}}).values[2];
+  const auto face_seed=e::neighbor_tolerances<3>(mesh,{{alpha,alpha,alpha}}).values[2];
+  o::Write<double> face_inner(mesh.nents(2));
+  o::parallel_for(mesh.nents(2),OMEGA_H_LAMBDA(int face){
+    // Enclose the actual four-term uncertain-direction operation graph.
+    // The hierarchy's shared MAX makes this floor common to every copy of
+    // the face before constructing any dependent edge/vertex cover.
+    const I error(planes[Cache::plane_stride*face+6]);
+    const double floor=((error+error+error+error)*I(1+0x1p-48)).hi;
+    face_inner[face]=Kokkos::max(face_seed[face],floor);
+  },"entity_precompute_inner_numerical_floor");
   const auto hierarchy=proof::build_hierarchy(mesh,face_inner,cover_error);
   if(!hierarchy.geometric_valid){cache.failure_stage=5;return cache;}
   for(int d=0;d<3;++d){
