@@ -277,6 +277,7 @@ struct PrecomputedEntities {
 
 struct PrecomputedGeometry : e::EntityTraceGeometry<3,PrecomputedEntities> {
   using Base=e::EntityTraceGeometry<3,PrecomputedEntities>;
+  static constexpr bool entity_continuation=true;
   static constexpr int plane_stride=precomputed::Cache::plane_stride;
   o::Reals face_inner;
   double coordinate_limit;
@@ -306,6 +307,120 @@ struct PrecomputedGeometry : e::EntityTraceGeometry<3,PrecomputedEntities> {
     return (Kokkos::abs(a.value)+a.error+Kokkos::abs(b.value)+b.error)*(1+0x1p-48)<=face_inner[face];
   }
   OMEGA_H_DEVICE double piece_length(const o::Vector<3>&,const o::Vector<3>&,const o::Vector<3>& direction,double first,double last)const{return (last-first)*o::norm(direction);}
+
+  OMEGA_H_DEVICE e::Location forward_entity(e::Location entity,
+      const o::Vector<3>& point,const o::Vector<3>& direction)const {
+    const auto& up=entities.incident[entity.dim];
+    const auto vertices=entities.cell_entities[0];
+    int witness=-1,common=0;
+    for(int a=up.a2ab[entity.id];a<up.a2ab[entity.id+1];++a){
+      const int cell=up.ab2b[a];int mask=15;bool rejected=false;
+      for(int v=0;v<4;++v){
+        const int face=this->face(cell,v);
+        if(!this->facet_contains(face,entity))continue;
+        const int sign=this->inward_sign(cell,v);
+        const auto offset=plane_value(face,point,false);
+        if(sign*offset.value < -offset.error){rejected=true;break;}
+        if(sign*offset.value>offset.error)continue;
+        const auto slope=plane_value(face,direction,true);
+        if(sign*slope.value < -slope.error){rejected=true;break;}
+        if(Kokkos::abs(slope.value)<=slope.error){
+          if(!ambiguous_direction_within_band(face,point,direction,0))return {-1,-2};
+          mask&=~(1<<v);
+        }
+      }
+      if(rejected)continue;
+      if(witness<0){witness=cell;common=mask;continue;}
+      for(int v=0;v<4;++v)if(common&(1<<v)){
+        bool found=false;
+        for(int w=0;w<4;++w)if(mask&(1<<w))found|=vertices[4*witness+v]==vertices[4*cell+w];
+        if(!found)common&=~(1<<v);
+      }
+    }
+    if(witness<0||!common)return {-1,-2};
+    if(common==15)return {witness,3};
+    return this->entity_from_facets(witness,(~common)&15);
+  }
+
+  OMEGA_H_DEVICE e::Location entity_step(e::Location entity,
+      const o::Vector<3>& origin,const o::Vector<3>& destination,double parameter,
+      const o::Vector<3>& begin,double& next,int& tally_region)const {
+    const auto direction=destination-origin;
+    const auto support=forward_entity(entity,begin,direction);
+    if(support.dim<0||support.dim==3)return {-1,-2};
+    auto final=whole_entity_piece(support,begin,destination,tally_region);
+    if(final.dim>=0){next=1;return final;}
+    double first[3]{},slope[3]{},last[3]{};int count=0;
+    if(support.dim==2){
+      const auto anchor=entities.face_anchor(support.id);
+      const auto delta=origin-anchor,target=destination-anchor;
+      first[1]=entities.face_form(support.id,6,delta);first[2]=entities.face_form(support.id,9,delta);
+      first[0]=1-first[1]-first[2];
+      slope[1]=entities.face_form(support.id,6,direction);slope[2]=entities.face_form(support.id,9,direction);
+      slope[0]=-slope[1]-slope[2];
+      last[1]=entities.face_form(support.id,6,target);last[2]=entities.face_form(support.id,9,target);
+      last[0]=1-last[1]-last[2];count=3;
+    }else if(support.dim==1){
+      const auto anchor=entities.vertex(entities.entity_vertices[1][2*support.id]);
+      o::Vector<3> edge;
+      for(int d=0;d<3;++d)edge[d]=entities.edge_cache[4*support.id+d];
+      const double inverse=entities.edge_cache[4*support.id+3];
+      first[1]=o::inner_product(origin-anchor,edge)*inverse;first[0]=1-first[1];
+      slope[1]=o::inner_product(direction,edge)*inverse;slope[0]=-slope[1];
+      last[1]=o::inner_product(destination-anchor,edge)*inverse;last[0]=1-last[1];count=2;
+    }else return {-1,-2};
+    next=1;
+    for(int i=0;i<count;++i)if(last[i]<0&&slope[i]<0){
+      const double candidate=-first[i]/slope[i];
+      if(candidate>parameter&&candidate<next)next=candidate;
+    }
+    if(!(next>parameter&&next<1))return {-1,-2};
+    const auto end=origin+next*direction;
+    // Classification may descend to a vertex at the physical event point.
+    // Tally attribution is evaluated only after that entity event is fixed.
+    return whole_entity_piece(support,begin,end,tally_region);
+  }
+
+  // A remaining flight contained in a shared finite-entity band needs no
+  // region owner to advance. Convexity of distance to the finite simplex
+  // extends the endpoint admissions over the physical straight segment.
+  OMEGA_H_DEVICE e::Location whole_entity_piece(e::Location entity,
+      const o::Vector<3>& begin,const o::Vector<3>& end,int& tally_region)const {
+    bool admitted=false;e::Location result;
+    if(entity.dim==2){
+      admitted=entities.face_distance(entity.id,begin)<=entities.admission[2][entity.id]&&
+          entities.face_distance(entity.id,end)<=entities.admission[2][entity.id];
+      if(admitted)result=entities.descend<2>(entity.id,end,true);
+    }else if(entity.dim==1){
+      admitted=entities.edge_distance(entity.id,begin)<=entities.admission[1][entity.id]&&
+          entities.edge_distance(entity.id,end)<=entities.admission[1][entity.id];
+      if(admitted)result=entities.descend<1>(entity.id,end,true);
+    }else if(entity.dim==0){
+      const double radius=entities.admission[0][entity.id];
+      admitted=o::norm(begin-entities.vertex(entity.id))<=radius&&
+          o::norm(end-entities.vertex(entity.id))<=radius;
+      if(admitted)result=entity;
+    }
+    if(!admitted||result.dim<0)return {-1,-2};
+    // Attribution is downstream of, and cannot alter, the entity decision.
+    // Prefer the cell containing the nominal physical midpoint. A shared
+    // path has a separate deterministic output tie, not a traversal owner.
+    const auto midpoint=begin*.5+end*.5;
+    const auto& up=entities.incident[entity.dim];
+    double best=-Kokkos::Experimental::infinity_v<double>;
+    tally_region=-1;
+    for(int a=up.a2ab[entity.id];a<up.a2ab[entity.id+1];++a){
+      const int cell=up.ab2b[a];double margin=Kokkos::Experimental::infinity_v<double>;
+      for(int v=0;v<4;++v){
+        const int facet=this->face(cell,v);
+        margin=Kokkos::min(margin,this->inward_sign(cell,v)*plane_value(facet,midpoint,false).value);
+      }
+      if(margin>best||(margin==best&&(tally_region<0||entities.global_ids[3][cell]<entities.global_ids[3][tally_region]))){
+        best=margin;tally_region=cell;
+      }
+    }
+    return tally_region>=0?result:e::Location{-1,-2};
+  }
 };
 
 }} // namespace pumipic::entity_native

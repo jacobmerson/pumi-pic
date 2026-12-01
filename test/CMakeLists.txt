@@ -84,7 +84,7 @@ if(PUMIPIC_BUILD_ENTITY_NATIVE_EXPERIMENT)
     make_test(entity_native_benchmark benchmarks/entity_walk.cpp)
     make_test(element_walk_benchmark benchmarks/element_walk.cpp)
   endif()
-  foreach(check entity_native_bounds entity_native_precomputed_bounds)
+  foreach(check entity_native_bounds entity_native_precomputed_bounds entity_consistent_bands)
     make_test(${check} ${check}.cpp)
     add_test(NAME ${check} COMMAND ${check})
     set_tests_properties(${check} PROPERTIES
