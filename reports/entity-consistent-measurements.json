@@ -1,0 +1,304 @@
+{
+  "baseline_core": "e9dec8d",
+  "floor_commit": "8d46067",
+  "retained_variant": "inline",
+  "gpu": "RTX 2060 SUPER",
+  "precision": "FP64",
+  "backend": "DPS",
+  "dimension": 3,
+  "mesh_elements": 5716740,
+  "mesh": "Wistell-D",
+  "measurements": {
+    "inline": {
+      "summary": [
+        {
+          "case": "10k-083",
+          "baseline": {
+            "api_ms": 0.7184135,
+            "kernel_ms": 0.4932495,
+            "registers": 111,
+            "local_memory_per_thread": 0
+          },
+          "intrinsic_inline": {
+            "api_ms": 0.6897445,
+            "kernel_ms": 0.4796815,
+            "registers": 131,
+            "local_memory_per_thread": 0
+          },
+          "kernel_ratio": 0.9724926229017972,
+          "api_ratio": 0.9600940127099504
+        },
+        {
+          "case": "100k-083",
+          "baseline": {
+            "api_ms": 3.113137,
+            "kernel_ms": 2.3948894999999997,
+            "registers": 111,
+            "local_memory_per_thread": 0
+          },
+          "intrinsic_inline": {
+            "api_ms": 3.115672,
+            "kernel_ms": 2.445836,
+            "registers": 131,
+            "local_memory_per_thread": 0
+          },
+          "kernel_ratio": 1.021273006541638,
+          "api_ratio": 1.0008142911796043
+        },
+        {
+          "case": "1m-0001",
+          "baseline": {
+            "api_ms": 7.1600365,
+            "kernel_ms": 6.721715,
+            "registers": 111,
+            "local_memory_per_thread": 0
+          },
+          "intrinsic_inline": {
+            "api_ms": 6.545249999999999,
+            "kernel_ms": 6.111649,
+            "registers": 131,
+            "local_memory_per_thread": 0
+          },
+          "kernel_ratio": 0.9092395318754217,
+          "api_ratio": 0.9141364013996296
+        },
+        {
+          "case": "1m-083",
+          "baseline": {
+            "api_ms": 26.563407,
+            "kernel_ms": 20.801764,
+            "registers": 111,
+            "local_memory_per_thread": 0
+          },
+          "intrinsic_inline": {
+            "api_ms": 27.47153,
+            "kernel_ms": 21.606117,
+            "registers": 131,
+            "local_memory_per_thread": 0
+          },
+          "kernel_ratio": 1.0386675380030272,
+          "api_ratio": 1.0341869926549707
+        },
+        {
+          "case": "1m-100",
+          "baseline": {
+            "api_ms": 533.953028,
+            "kernel_ms": 533.2817915,
+            "registers": 111,
+            "local_memory_per_thread": 0
+          },
+          "intrinsic_inline": {
+            "api_ms": 535.5904085,
+            "kernel_ms": 535.1155555,
+            "registers": 131,
+            "local_memory_per_thread": 0
+          },
+          "kernel_ratio": 1.0034386398133752,
+          "api_ratio": 1.0030665253573579
+        }
+      ],
+      "raw": "/users/mersoj2/code/pumi-pic/build/worktrees/pumi-tally-device-score/build/consistent-inline-results/comparison.json",
+      "scope": "Same unsorted bank and pinned inputs, final PumiTally callback, two reverse-order rounds, Nsight capture of first measured call; each process includes warmup plus three API measurements. CUDA-only FP64 single-rank DPS.",
+      "exe_sha256": {
+        "baseline": "7a537de0f84570ce5d05d52f8ed0eaee76c564345ae45f173bdf9e7b4d18df47",
+        "intrinsic_inline": "184f2496ea254b1b954c874eeff75a32ccf67dd28d2acef4a69e2a5fdb8d3a7a"
+      }
+    },
+    "separated": {
+      "summary": [
+        {
+          "case": "10k-083",
+          "baseline": {
+            "api_ms": 0.695754,
+            "kernel_ms": 0.4916835,
+            "registers": 111,
+            "local_memory_per_thread": 0
+          },
+          "intrinsic_separated": {
+            "api_ms": 0.697954,
+            "kernel_ms": 0.490803,
+            "registers": 155,
+            "local_memory_per_thread": 0
+          },
+          "kernel_ratio": 0.9982092138540342,
+          "api_ratio": 1.003162037156811
+        },
+        {
+          "case": "100k-083",
+          "baseline": {
+            "api_ms": 3.107152,
+            "kernel_ms": 2.453677,
+            "registers": 111,
+            "local_memory_per_thread": 0
+          },
+          "intrinsic_separated": {
+            "api_ms": 3.136142,
+            "kernel_ms": 2.4581405,
+            "registers": 155,
+            "local_memory_per_thread": 0
+          },
+          "kernel_ratio": 1.001819106589824,
+          "api_ratio": 1.009330087488478
+        },
+        {
+          "case": "1m-0001",
+          "baseline": {
+            "api_ms": 7.153052,
+            "kernel_ms": 6.7591255,
+            "registers": 111,
+            "local_memory_per_thread": 0
+          },
+          "intrinsic_separated": {
+            "api_ms": 6.4884915,
+            "kernel_ms": 6.0592109999999995,
+            "registers": 155,
+            "local_memory_per_thread": 0
+          },
+          "kernel_ratio": 0.8964489563035928,
+          "api_ratio": 0.9070941326862996
+        },
+        {
+          "case": "1m-083",
+          "baseline": {
+            "api_ms": 26.569738,
+            "kernel_ms": 20.781087,
+            "registers": 111,
+            "local_memory_per_thread": 0
+          },
+          "intrinsic_separated": {
+            "api_ms": 27.388904,
+            "kernel_ms": 21.6643615,
+            "registers": 155,
+            "local_memory_per_thread": 0
+          },
+          "kernel_ratio": 1.042503767969404,
+          "api_ratio": 1.0308307895245334
+        },
+        {
+          "case": "1m-100",
+          "baseline": {
+            "api_ms": 534.333279,
+            "kernel_ms": 534.642568,
+            "registers": 111,
+            "local_memory_per_thread": 0
+          },
+          "intrinsic_separated": {
+            "api_ms": 535.107407,
+            "kernel_ms": 534.5991265,
+            "registers": 155,
+            "local_memory_per_thread": 0
+          },
+          "kernel_ratio": 0.9999187466494438,
+          "api_ratio": 1.0014487736969122
+        }
+      ],
+      "raw": "/users/mersoj2/code/pumi-pic/build/worktrees/pumi-tally-device-score/build/consistent-separated-results/comparison.json",
+      "scope": "Same unsorted bank and pinned inputs, final PumiTally callback, two reverse-order rounds, Nsight capture of first measured call; each process includes warmup plus three API measurements. CUDA-only FP64 single-rank DPS.",
+      "exe_sha256": {
+        "baseline": "7a537de0f84570ce5d05d52f8ed0eaee76c564345ae45f173bdf9e7b4d18df47",
+        "intrinsic_separated": "b958bc6f932f082c872eb3e430c68d8ae7ff75e439ebfe44f6882ee59a1a4a58"
+      }
+    },
+    "outlined": {
+      "summary": [
+        {
+          "case": "1m-0001",
+          "baseline": {
+            "api_ms": 7.220632500000001,
+            "kernel_ms": 6.736849,
+            "registers": 111,
+            "local_memory_per_thread": 0
+          },
+          "intrinsic_outlined": {
+            "api_ms": 7.6430355,
+            "kernel_ms": 7.1976905,
+            "registers": 139,
+            "local_memory_per_thread": 0
+          },
+          "kernel_ratio": 1.0684060901468921,
+          "api_ratio": 1.0584994458587942
+        },
+        {
+          "case": "1m-083",
+          "baseline": {
+            "api_ms": 26.465588,
+            "kernel_ms": 20.8310975,
+            "registers": 111,
+            "local_memory_per_thread": 0
+          },
+          "intrinsic_outlined": {
+            "api_ms": 28.8111975,
+            "kernel_ms": 24.012430000000002,
+            "registers": 139,
+            "local_memory_per_thread": 0
+          },
+          "kernel_ratio": 1.1527203499479566,
+          "api_ratio": 1.0886286562006482
+        },
+        {
+          "case": "1m-100",
+          "baseline": {
+            "api_ms": 533.9465785,
+            "kernel_ms": 533.363699,
+            "registers": 111,
+            "local_memory_per_thread": 0
+          },
+          "intrinsic_outlined": {
+            "api_ms": 609.5668579999999,
+            "kernel_ms": 608.904584,
+            "registers": 139,
+            "local_memory_per_thread": 0
+          },
+          "kernel_ratio": 1.141631095520057,
+          "api_ratio": 1.1416251785196145
+        }
+      ],
+      "raw": "/users/mersoj2/code/pumi-pic/build/worktrees/pumi-tally-device-score/build/consistent-outlined-results/comparison.json",
+      "scope": "Same unsorted bank and pinned inputs, final PumiTally callback, two reverse-order rounds, Nsight capture of first measured call; each process includes warmup plus three API measurements. CUDA-only FP64 single-rank DPS.",
+      "exe_sha256": {
+        "baseline": "7a537de0f84570ce5d05d52f8ed0eaee76c564345ae45f173bdf9e7b4d18df47",
+        "intrinsic_outlined": "33b21d6a87d08320c4fdd581e90aa313720cc8875f9a07499ee3ca56a9fbbfe2"
+      }
+    },
+    "plain": {
+      "summary": [
+        {
+          "case": "10k-083",
+          "baseline": 0.5812879999999999,
+          "intrinsic_inline": 0.5820730000000001,
+          "ratio": 1.0013504493469676
+        },
+        {
+          "case": "100k-083",
+          "baseline": 2.5488855,
+          "intrinsic_inline": 2.557,
+          "ratio": 1.0031835482606026
+        },
+        {
+          "case": "1m-0001",
+          "baseline": 7.121209,
+          "intrinsic_inline": 6.494159,
+          "ratio": 0.9119461316189427
+        },
+        {
+          "case": "1m-083",
+          "baseline": 21.1789215,
+          "intrinsic_inline": 21.9414595,
+          "ratio": 1.036004571809759
+        },
+        {
+          "case": "1m-100",
+          "baseline": 533.996537,
+          "intrinsic_inline": 535.5581455,
+          "ratio": 1.002924379451547
+        }
+      ],
+      "raw": "/users/mersoj2/code/pumi-pic/build/worktrees/pumi-tally-device-score/build/consistent-plain-results/comparison.json",
+      "scope": "Unprofiled complete transport API calls; same unsorted banks and resident pinned inputs; two reverse-order rounds with warmup and five measured calls per process",
+      "exe_sha256": {
+        "baseline": "7a537de0f84570ce5d05d52f8ed0eaee76c564345ae45f173bdf9e7b4d18df47",
+        "intrinsic_inline": "184f2496ea254b1b954c874eeff75a32ccf67dd28d2acef4a69e2a5fdb8d3a7a"
+      }
+    }
+  }
+}

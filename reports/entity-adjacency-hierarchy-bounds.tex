@@ -35,11 +35,13 @@
 \lstset{basicstyle=\ttfamily\footnotesize,columns=fullflexible,keepspaces=true,
  breaklines=true,frame=single,showstringspaces=false,numbers=left,numberstyle=\tiny}
 \title{Entity-adjacency walking in floating point\\
-\large Final implementation, geometric certificates, and remaining traversal obligations}
-\author{PumiPIC / PumiTally implementation audit}\date{29 November 2026}
+\large Shared-band revision, geometric certificates, and traversal obligations}
+\author{PumiPIC / PumiTally implementation audit}\date{30 November 2026}
 \begin{document}\maketitle
 \begin{abstract}
-We align the numerical methodology and pseudocode with the measured FP64
+We first describe an experimental shared-band and owner-free continuation revision,
+its numerical guarantees, remaining proof obligations, and initial register/timing results.
+The retained baseline audit aligns the numerical methodology and pseudocode with the measured FP64
 entity walker: PumiPIC core commit \code{e9dec8d}, PumiTally fused adapter
 \code{8692c57}. Shared entity tolerances, complete adjacency, and shape-dependent
 ambient covers give provable finite-precision classification guarantees.
@@ -55,7 +57,10 @@ resolver, which is not implemented in the measured path. All pictures are
 native, parameterized TikZ; 2D sections illustrate the 3D topology without
 claiming a measured 2D PumiTally implementation.
 \end{abstract}
-\textbf{Status.} A rigorous geometric cover/admission result and a restricted
+\textbf{Revision status.} The two reproduced failures below complete in the
+new prototype. A general finite-precision completion proof remains open;
+Section~\ref{sec:consistent-update} states what is established.
+\textbf{Baseline status.} A rigorous geometric cover/admission result and a restricted
 floating-point traversal theorem are available. A proof of unconditional
 completion for \emph{all} flights admitted by the current \code{cache.valid}
 contract is false: the reproduced tangency and interior-face cases below are counterexamples.
@@ -63,6 +68,7 @@ No exact arithmetic is required to repair that particular missing numerical
 gate. A complete general traversal proof still needs the event-progress and
 boundary/collar obligations stated in Section~\ref{sec:progress}.
 \tableofcontents\clearpage
+\input{entity-consistent-continuation.tex}
 
 \section{Scope, semantics, and assumptions}
 The measured production path is \code{entity_native::PrecomputedGeometry}

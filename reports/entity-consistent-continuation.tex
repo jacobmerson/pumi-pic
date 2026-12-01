@@ -1,0 +1,201 @@
+\section{Shared bands and entity continuation: 30 November update}
+\label{sec:consistent-update}
+This section describes the local experimental branch
+\code{experiment/entity-walk-consistent-bands}. The later baseline audit
+retains the counterexamples and measurements for the backed-up November 29
+implementation. Those failures must not be read as results for this revision.
+The floor change is commit \code{8d46067}; the continuation change, commit \code{93e475f}, is an experimental implementation
+with the remaining proof obligations stated below. No general completion theorem is claimed for this prototype.
+
+\subsection{Shared preparation, without element-local coordinates}
+For every shared face set
+\[
+ f_F=\max\{\fl(\alpha s_F),\ U_F\},\qquad
+ U_F=\operatorname{up}_{\rm graph}
+       \bigl[(P_F+P_F+P_F+P_F)(1+2^{-48})\bigr].
+\]
+Here $\operatorname{up}_{\rm graph}$ means outward interval evaluation of
+the actual sum/product graph, not one final upward rounding of an ideal
+real expression. Shared MAX reduction precedes construction of the edge
+and vertex hierarchy. Recheck the existing upper locality condition using
+the enlarged hierarchy. If the precision/coordinate-scale floor and the
+shape/size upper limit conflict, preparation rejects the configuration.
+It does not quietly weaken the numerical certificate.
+
+The runtime sum is monotone for nonnegative finite operands. Therefore,
+when $|\widehat A|\le P_F$ and $|\widehat B|\le P_F$, its computed
+whole-flight-band expression is at most $U_F\le f_F$. This closes the
+specific uncertain-direction floor obligation in Equation~\eqref{eq:band}.
+It adds one temporary setup array and kernel, but no particle field,
+new persistent cache field, or additional per-step arithmetic.
+All forms retain shared world-coordinate anchors: neighboring cells use
+the same entity geometry and radii. There is no per-element coordinate
+frame in this revision.
+
+\subsection{Continue on the entity, rather than selecting an owner}
+The incident-star scan returns a region only for a unique forward choice.
+An ambiguous or along-entity choice enters entity continuation. It does
+not choose a minimum-ID region to determine geometric advancement.
+Candidate cells are filtered using facets incident to the current entity.
+Intersect their vertex sets, restricted by active tangent facets, to
+obtain the common forward support. Complete Omega\_h incidence supplies
+these sets. No packed orientation cache is introduced.
+
+\begin{lstlisting}
+prepare(mesh, envelope):
+    certify shared distance/form errors
+    face_inner = max(scale_seed, outward_whole_band_floor)
+    synchronize shared maxima; build edge/vertex hierarchy
+    reject if certificates or upper locality bound fail
+
+advance(entity, physical_origin, physical_destination, t):
+    p = physical_origin + t * direction
+    possibilities = forward incident cells using incident facets
+    if unique transverse region:
+        use existing region event scan
+    else:
+        support = common entity of admissible cells/tangent facets
+        if both physical endpoints admitted to support's finite band:
+            next_t = 1
+        else:
+            face: evaluate shared triangular barycentric linear forms
+            edge: evaluate shared affine edge coordinate
+            next_t = first accepted forward intrinsic boundary root
+        require next_t > t and endpoint admission
+        next_entity = descend through support's adjacency
+        select tally cell separately, after fixing the entity event
+    callback(true physical piece, tally cell, next_entity)
+    retain true position/parameter; never snap to the entity
+\end{lstlisting}
+The prototype uses the nominal physical midpoint's best signed plane
+margin to attribute a piece to a cell in the support star. An exact score
+tie uses global ID only for output attribution. This does not control the
+support, root, or next entity. It is a tolerance-level attribution policy,
+not a proof that every piece belongs to one exact zero-tolerance cell;
+cellwise tallies and physical boundary conditions need that distinction.
+
+\begin{figure}[htbp]\centering
+\begin{tikzpicture}
+ \EntityTriangle[ab=.09,va=.22,vb=.22,vc=.22]{q}{(0,0)}{(5,0)}{(2.5,2)}
+ \draw[mesh] (0,0)--(2.5,-2)--(5,0);
+ \draw[ray] (.65,.035)--(3.9,.055);
+ \node[lab] at (2.5,-1){Shared edge association; true flight remains unsnapped};
+ \node[lab,anchor=west] at (5.5,.8){1. Start on the edge band.\\2. Use both incident triangles.\\3. Advance using the edge coordinate.\\4. Attribute the physical piece separately.};
+ \draw[dashed,vertexred] (4.78,-.35)--(4.78,.4);
+\end{tikzpicture}
+\caption{Two-dimensional illustration of owner-free continuation. The
+3D prototype uses this rule on a shared triangular face and an analogous
+one-dimensional coordinate on an edge. The current implementation is
+3D only; this drawing is not a claim of measured 2D performance.}
+\end{figure}
+
+\subsection{What is proved, and what still needs a proof}
+\begin{lemma}[Physical containment of an admitted piece]
+Let $S$ be a finite vertex, segment, or triangular face. If sound endpoint
+distance certificates admit $a,b$ with true distances at most $\tau_S$,
+then the entire physical segment $[a,b]$ has distance at most $\tau_S$
+from $S$.
+\end{lemma}
+\begin{proof}
+The finite simplex $S$ is convex. Choose nearest points $a_S,b_S\in S$.
+For $0\le\lambda\le1$, $(1-\lambda)a_S+\lambda b_S\in S$, and the
+triangle inequality bounds the distance by
+$(1-\lambda)\norm{a-a_S}+\lambda\norm{b-b_S}\le\tau_S$.
+The cached admission-error inequality supplies the true endpoint bounds.
+\end{proof}
+This establishes band association without an exact side decision. It
+does not establish that all incident geometry encountered by that physical
+piece is represented by the chosen support star. That is a distinct
+collar/coverage obligation, particularly near nonincident boundaries.
+
+\begin{lemma}[Residual of a rounded scalar root]
+Assume finite normal quotient arithmetic, no overflow or underflow, and
+$\widehat B\ne0$. Set $\widehat r=\fl(-\widehat A/\widehat B)$ and
+assume $0\le\widehat r\le1$. If
+$|A-\widehat A|\le P_A$ and $|B-\widehat B|\le P_B$, then
+\[
+ |A+B\widehat r|\le P_A+P_B+u|\widehat A|.
+\]
+\end{lemma}
+\begin{proof}
+Write $\widehat r=(-\widehat A/\widehat B)(1+\delta)$, $|\delta|\le u$.
+Then $\widehat A+\widehat B\widehat r=-\delta\widehat A$.
+Add the coefficient errors and use $|\widehat r|\le1$.
+\end{proof}
+Unlike a parameter-error bound, this residual bound has no inverse slope.
+For a unit plane it bounds normal distance at the exact reconstructed
+point; add the certified physical-point reconstruction error for the
+stored point. For an intrinsic barycentric form it bounds that coordinate;
+conversion to physical distance requires the certified simplex metric.
+This is a useful route to avoiding an artificial minimum grazing angle.
+It does \emph{not} prove root ordering or strictly positive representable
+progress. The current intrinsic scan still rejects a root that rounds
+back to $t$, lacks a valid future root, or fails endpoint admission.
+
+To finish a general theorem, prove that the shared hierarchy and forward
+support preserve every necessary adjacency, that overlapping intrinsic
+events promote to a common lower entity, and that each event either
+increases the stored parameter or makes a bounded topological transition.
+Also bound cellwise attribution error and define exterior termination in
+the boundary collar. Mesh aspect ratio controls hierarchy growth; the
+coordinate-envelope/altitude ratio controls roundoff floors. Neither
+alone proves these remaining traversal invariants. Testing cannot replace
+them, and no exact-arithmetic fallback has been added.
+
+\subsection{Initial correctness and register measurements}
+The first inline prototype completes all 12 translated-tangency cases
+and all six strict near-face cases that exposed the baseline defects.
+The extended geometry sweep completed 98,310 cases over widths
+$1,0.1,0.03$, including full versus budget-one continuation and physical
+length checks. The actual CUDA PumiTally adapter passed its six API tests,
+including padded-weight memory checking and pause/reactivation.
+These are observed results, not universal no-loss guarantees.
+
+\begin{center}\begin{tabular}{lrrr}\toprule
+One million particles & Baseline kernel (ms)&Prototype (ms)&Change\\\midrule
+MFP/diameter $0.001$ &6.722&6.112&$-9.1\%$\\
+MFP/diameter $0.83$ &20.802&21.606&$+3.9\%$\\
+MFP/diameter $100$ &533.282&535.116&$+0.3\%$\\\bottomrule
+\end{tabular}\end{center}
+These are paired Nsight Systems kernel measurements on RTX 2060 SUPER,
+FP64, DPS, the same unsorted Wistell banks, and the actual fused scoring
+callback. Registers increased from 111 to 131 per thread; reported local
+memory per thread was zero for both. Hardware performance counters were
+unavailable, so no cache-miss or bandwidth conclusion follows. Instrumented
+API totals are not substituted for plain complete-call timing.
+The separated inline experiment raised register use to 155 without a
+material timing advantage. A device-function variant used 139 registers
+and was slower in the first paired measurements. The fully inline
+131-register version is retained. The CPU continuation/rebuild checks
+also pass on CSR, Sell-C-sigma, DPS, and CabM; these are correctness checks,
+not backend performance comparisons. The new portable regression target
+checks the near-face cell attribution and translated tangent flights in
+the configured execution space. The changes are not yet a proved
+unconditionally completing replacement.
+
+\paragraph{Plain complete-call timing.}
+Without Nsight attached, two reverse-order paired rounds, each with one
+warmup and five measured API calls, give the following medians. Inputs
+are the same unsorted banks, reusable pinned arrays, and weighted scores.
+No builds run during these measurements. Every batch passed the aggregate
+weighted-path oracle (relative error below $3\,10^{-14}$).
+\begin{center}\begin{tabular}{rrrrr}\toprule
+Particles & MFP/diameter & Baseline API (ms)&Retained API (ms)&Change\\\midrule
+10,000&0.83&0.5813&0.5821&$+0.14\%$\\
+100,000&0.83&2.5489&2.5570&$+0.32\%$\\
+1,000,000&0.001&7.1212&6.4942&$-8.81\%$\\
+1,000,000&0.83&21.1789&21.9415&$+3.60\%$\\
+1,000,000&100&533.9965&535.5581&$+0.29\%$\\\bottomrule
+\end{tabular}\end{center}
+The retained headers exactly match the immutable inline measurement
+snapshot. These measurements establish a small performance cost at the
+production-like walk length, rather than zero cost. They do not measure
+CPU performance, 2D, multiple MPI ranks, or other storage backends.
+\code{entity-consistent-measurements.json} records all variant summaries
+and paths to raw measurements.
+
+\clearpage
+\section*{November 29 baseline audit retained below}
+Unless explicitly referring back to Section~\ref{sec:consistent-update},
+the following implementation descriptions, failures, and ``current''
+claims refer to the backed-up baseline, not the experimental revision.
